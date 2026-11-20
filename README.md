@@ -55,10 +55,13 @@ Menedżer procesów i monitor systemu środowiska Luna na libLunie. Czyta wyłą
 ## Uruchamianie
 
 ```sh
-cargo run --manifest-path apps/luna-tasks/Cargo.toml
-cargo test --manifest-path apps/luna-tasks/Cargo.toml --lib
-cargo run --manifest-path apps/luna-tasks/Cargo.toml --bin preview
+cargo run --release --locked
+cargo test --lib
+cargo run --bin preview
 ```
+
+Wymaga kompozytora Selene. libLunę `cargo` pobiera z repozytorium
+https://github.com/LunaDesktop/libLuna.
 
 Podglądy (`--bin preview`) zapisują `docs/images/tasks-*.png` i używają
 sztucznych procesów wyłącznie po to, by zrzuty były deterministyczne.
