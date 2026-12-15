@@ -12,8 +12,9 @@ use libluna_widgets::{
     PaintCtx, ScrollDrag, Switch, TitleAlign, WindowControl,
 };
 
-use crate::app::{Action, App, ChartHistory, Confirm, ContextState, MenuState, SortKey};
+use crate::app::{Action, App, ChartHistory, Confirm, ContextState, MenuState, SortKey, Tab};
 use crate::procs;
+use crate::security::Status;
 
 /// Wysokość jednego wiersza listy (wspólna z przewijaniem do wyboru).
 pub const ROW_HEIGHT: f64 = 38.0;
@@ -42,8 +43,10 @@ const KEY_A: u32 = 0x61;
 const KEY_C: u32 = 0x63;
 const KEY_F: u32 = 0x66;
 const KEY_G: u32 = 0x67;
+const KEY_P: u32 = 0x70;
 const KEY_Q: u32 = 0x71;
 const KEY_R: u32 = 0x72;
+const KEY_T: u32 = 0x74;
 const KEY_V: u32 = 0x76;
 const KEY_X: u32 = 0x78;
 
@@ -61,6 +64,12 @@ struct Chrome {
     scope_switch: Rect,
     /// Czy przy switchu jest miejsce na podpis „Moje”.
     scope_label: bool,
+    /// Pasek zakładek Procesy/Prywatność.
+    tabbar: Rect,
+    tab_processes: Rect,
+    tab_privacy: Rect,
+    /// Obszar treści: lista + szczegóły (Procesy) albo panel prywatności.
+    content: Rect,
     list: Rect,
     list_header: Rect,
     list_body: Rect,
@@ -136,22 +145,25 @@ fn chrome(
 
     let content_top = header.bottom() + 12.0;
     let bottom = (status.y() - 12.0).max(content_top);
-    let available_h = (bottom - content_top).max(0.0);
+    let body_w = (size.width - 2.0 * margin).max(0.0);
+
+    // Zakładki Procesy / Prywatność (jeden spójny pasek pod nagłówkiem).
+    let tab_h = 34.0;
+    let tabbar = Rect::from_xywh(margin, content_top, body_w, tab_h);
+    let tab_w = ((body_w - 6.0) / 2.0).max(0.0);
+    let tab_processes = Rect::from_xywh(margin, content_top, tab_w, tab_h);
+    let tab_privacy = Rect::from_xywh(margin + tab_w + 6.0, content_top, tab_w, tab_h);
+    let after_tabs = tabbar.bottom() + 10.0;
+    let available_h = (bottom - after_tabs).max(0.0);
     // Wykresy zabierają górny pas: pokazujemy je tylko, gdy zostaje sensowne
     // miejsce na listę (przy bardzo niskim oknie ważniejsza jest lista).
-    let charts = (show_charts && available_h >= 300.0).then(|| {
-        Rect::from_xywh(
-            margin,
-            content_top,
-            (size.width - 2.0 * margin).max(0.0),
-            118.0,
-        )
-    });
+    let charts = (show_charts && available_h >= 300.0)
+        .then(|| Rect::from_xywh(margin, after_tabs, body_w, 118.0));
     let top = charts
         .map(|rect| rect.bottom() + 12.0)
-        .unwrap_or(content_top);
+        .unwrap_or(after_tabs);
     let body_h = (bottom - top).max(0.0);
-    let body_w = (size.width - 2.0 * margin).max(0.0);
+    let content = Rect::from_xywh(margin, top, body_w, body_h);
     let gap = 12.0;
     let wide = body_w >= 880.0;
     let (list, detail) = if wide {
@@ -190,6 +202,10 @@ fn chrome(
         scope,
         scope_switch,
         scope_label,
+        tabbar,
+        tab_processes,
+        tab_privacy,
+        content,
         list,
         list_header,
         list_body,
@@ -223,7 +239,13 @@ fn is_hovered(app: &App, rect: Rect) -> bool {
 pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
     app.hits.clear();
 
-    let layout = chrome(size, theme, text, app.search_active, app.show_charts);
+    let layout = chrome(
+        size,
+        theme,
+        text,
+        app.search_active,
+        app.show_charts && app.tab == Tab::Processes,
+    );
     let mut ctx = PaintCtx::new(scene, theme, text);
 
     ctx.scene.fill_rect(
@@ -246,12 +268,18 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     }
     paint_menu_button(app, &mut ctx, layout.menu);
     paint_scope(app, &mut ctx, &layout);
-    if let Some(charts) = layout.charts {
-        paint_charts(app, &mut ctx, charts);
-    }
-    paint_list(app, &mut ctx, &layout);
-    if let Some(detail) = layout.detail {
-        paint_detail(app, &mut ctx, detail);
+    paint_tabs(app, &mut ctx, &layout);
+    match app.tab {
+        Tab::Processes => {
+            if let Some(charts) = layout.charts {
+                paint_charts(app, &mut ctx, charts);
+            }
+            paint_list(app, &mut ctx, &layout);
+            if let Some(detail) = layout.detail {
+                paint_detail(app, &mut ctx, detail);
+            }
+        }
+        Tab::Privacy => paint_privacy(app, &mut ctx, layout.content),
     }
     paint_status(app, &mut ctx, layout.status);
 
@@ -344,11 +372,364 @@ fn paint_scope(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
     hit(app, Action::ToggleOnlyMine, layout.scope);
 }
 
+/// Dwie zakładki pod nagłówkiem: Procesy / Prywatność.
+fn paint_tabs(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
+    let theme = *ctx.theme;
+    ctx.scene
+        .fill_rounded_rect(layout.tabbar, theme.radius.large, theme.colors.shade);
+    for (tab, rect) in [
+        (Tab::Processes, layout.tab_processes),
+        (Tab::Privacy, layout.tab_privacy),
+    ] {
+        let active = app.tab == tab;
+        if active {
+            ctx.scene
+                .fill_rounded_rect(rect, theme.radius.large, theme.colors.card_bg);
+            ctx.scene
+                .stroke_rounded_rect(rect, theme.radius.large, 1.0, theme.colors.border);
+        }
+        ctx.label_center(
+            rect.center().x,
+            rect.center().y,
+            &tr(tab.title_key()),
+            theme.typography.body.size,
+            if active {
+                weight::MEDIUM
+            } else {
+                weight::NORMAL
+            },
+            if active {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+        );
+    }
+}
+
+const PRIV_PAD: f64 = 12.0;
+
+enum PrivBlock {
+    Heading(String),
+    Info { title: String, detail: String },
+    Prompt(usize),
+    Activity(usize),
+    Decision(usize),
+    Log(String),
+    Empty { title: String, detail: String },
+}
+
+impl PrivBlock {
+    fn height(&self) -> f64 {
+        match self {
+            PrivBlock::Heading(_) => 34.0,
+            PrivBlock::Info { .. } => 48.0,
+            PrivBlock::Prompt(_) => 62.0,
+            PrivBlock::Activity(_) => 46.0,
+            PrivBlock::Decision(_) => 36.0,
+            PrivBlock::Log(_) => 22.0,
+            PrivBlock::Empty { .. } => 72.0,
+        }
+    }
+}
+
+fn capability_label(key: &str) -> String {
+    match key {
+        "mic" => tr("Microphone"),
+        "camera" => tr("Camera"),
+        "network" => tr("Network"),
+        other => other.to_owned(),
+    }
+}
+
+fn privacy_blocks(app: &App) -> Vec<PrivBlock> {
+    let data = &app.security;
+    let mut blocks = Vec::new();
+    blocks.push(PrivBlock::Heading(format!(
+        "{}: {}",
+        tr("Privacy monitor"),
+        if data.enabled { tr("On") } else { tr("Off") }
+    )));
+    blocks.push(PrivBlock::Info {
+        title: if data.enabled {
+            tr("Monitoring and enforcement are active")
+        } else {
+            tr("Off — nothing is monitored or blocked")
+        },
+        detail: tr("Data comes from luna-security; decisions are saved for this user"),
+    });
+    if !data.prompts.is_empty() {
+        blocks.push(PrivBlock::Heading(tr("Pending requests")));
+        for index in 0..data.prompts.len() {
+            blocks.push(PrivBlock::Prompt(index));
+        }
+    }
+    if !data.activities.is_empty() {
+        blocks.push(PrivBlock::Heading(tr("Active permissions")));
+        for index in 0..data.activities.len() {
+            blocks.push(PrivBlock::Activity(index));
+        }
+    }
+    if !data.decisions.is_empty() {
+        blocks.push(PrivBlock::Heading(tr("Saved decisions")));
+        for index in 0..data.decisions.len() {
+            blocks.push(PrivBlock::Decision(index));
+        }
+    }
+    if !data.log.is_empty() {
+        blocks.push(PrivBlock::Heading(tr("Activity log")));
+        for line in &data.log {
+            blocks.push(PrivBlock::Log(line.clone()));
+        }
+    }
+    if data.is_empty() {
+        blocks.push(PrivBlock::Empty {
+            title: tr("No activity"),
+            detail: tr("Nothing is using the microphone, camera or network right now"),
+        });
+    }
+    blocks
+}
+
+/// Wysokość treści zakładki — wspólna dla rysowania i paska przewijania.
+fn privacy_total_height(app: &App) -> f64 {
+    privacy_blocks(app)
+        .iter()
+        .map(PrivBlock::height)
+        .sum::<f64>()
+        + 2.0 * PRIV_PAD
+}
+
+fn paint_privacy(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
+    let theme = *ctx.theme;
+    paint_card(ctx, area);
+    ctx.scene.push_clip_rounded(area, theme.radius.large);
+
+    let blocks = privacy_blocks(app);
+    let total = privacy_total_height(app);
+    app.security_scroll.configure(area, total);
+    let offset = app.security_scroll.offset();
+    let mut y = area.y() + PRIV_PAD - offset;
+    for block in &blocks {
+        let h = block.height();
+        let rect = Rect::from_xywh(area.x() + 16.0, y, (area.width() - 32.0).max(0.0), h);
+        if rect.bottom() >= area.y() && rect.y() <= area.bottom() {
+            paint_priv_block(app, ctx, block, rect);
+        }
+        y += h;
+    }
+
+    app.security_scroll.paint_scrollbar(ctx, area);
+    ctx.scene.pop_clip();
+    ctx.scene
+        .stroke_rounded_rect(area, theme.radius.large, 1.0, theme.colors.border);
+}
+
+fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: Rect) {
+    let theme = *ctx.theme;
+    let body = theme.typography.body.size;
+    let cap = theme.typography.caption.size;
+    match block {
+        PrivBlock::Heading(title) => ctx.label_left(
+            rect.x(),
+            rect.center().y,
+            title,
+            theme.typography.heading.size,
+            weight::BOLD,
+            theme.colors.text,
+        ),
+        PrivBlock::Info { title, detail } => {
+            ctx.label_left(
+                rect.x(),
+                rect.y() + 16.0,
+                title,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            ctx.label_left(
+                rect.x(),
+                rect.y() + 36.0,
+                detail,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+        }
+        PrivBlock::Prompt(index) => {
+            let Some(prompt) = app.security.prompts.get(*index) else {
+                return;
+            };
+            let name = if prompt.name.is_empty() {
+                prompt.app.clone()
+            } else {
+                prompt.name.clone()
+            };
+            ctx.label_left(
+                rect.x(),
+                rect.y() + 18.0,
+                &name,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            let mut detail = capability_label(&prompt.cap);
+            if let Some(remote) = &prompt.remote {
+                detail.push_str(" · ");
+                detail.push_str(remote);
+            }
+            ctx.label_left(
+                rect.x(),
+                rect.y() + 40.0,
+                &detail,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            let btn_w = 88.0;
+            let btn_h = 28.0;
+            let allow_rect = Rect::from_xywh(
+                rect.right() - btn_w,
+                rect.center().y - btn_h / 2.0,
+                btn_w,
+                btn_h,
+            );
+            let block_rect =
+                Rect::from_xywh(allow_rect.x() - 8.0 - btn_w, allow_rect.y(), btn_w, btn_h);
+            let mut allow = Button::new(tr("Allow")).variant(ButtonVariant::Suggested);
+            allow.set_hovered(is_hovered(app, allow_rect));
+            allow.paint(ctx, allow_rect);
+            let mut block = Button::new(tr("Block"));
+            block.set_hovered(is_hovered(app, block_rect));
+            block.paint(ctx, block_rect);
+            hit(
+                app,
+                Action::SecurityDecision {
+                    index: *index,
+                    allow: true,
+                },
+                allow_rect,
+            );
+            hit(
+                app,
+                Action::SecurityDecision {
+                    index: *index,
+                    allow: false,
+                },
+                block_rect,
+            );
+        }
+        PrivBlock::Activity(index) => {
+            let Some(activity) = app.security.activities.get(*index) else {
+                return;
+            };
+            let name = if activity.name.is_empty() {
+                activity.app.clone()
+            } else {
+                activity.name.clone()
+            };
+            let status = match activity.status {
+                Status::Allowed => tr("Allowed"),
+                Status::Ask => tr("Asking"),
+                Status::Denied => tr("Blocked"),
+            };
+            ctx.label_left(
+                rect.x(),
+                rect.y() + 16.0,
+                &name,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            ctx.label_right(
+                rect.right(),
+                rect.y() + 16.0,
+                &status,
+                cap,
+                weight::MEDIUM,
+                theme.colors.dim_text,
+            );
+            let mut detail: Vec<String> = activity
+                .caps
+                .iter()
+                .map(|cap| capability_label(cap))
+                .collect();
+            if let Some(remote) = &activity.remote {
+                detail.push(remote.clone());
+            }
+            ctx.label_left(
+                rect.x(),
+                rect.y() + 36.0,
+                &detail.join(" · "),
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+        }
+        PrivBlock::Decision(index) => {
+            let Some(decision) = app.security.decisions.get(*index) else {
+                return;
+            };
+            let verb = if decision.allow {
+                tr("Allowed")
+            } else {
+                tr("Blocked")
+            };
+            let caps: Vec<String> = decision
+                .caps
+                .iter()
+                .map(|cap| capability_label(cap))
+                .collect();
+            ctx.label_left(
+                rect.x(),
+                rect.center().y,
+                &decision.app,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            ctx.label_left(
+                rect.x() + 180.0,
+                rect.center().y,
+                &format!("{verb}: {}", caps.join(", ")),
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+        }
+        PrivBlock::Log(line) => ctx.label_left(
+            rect.x(),
+            rect.center().y,
+            line,
+            cap,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        ),
+        PrivBlock::Empty { title, detail } => {
+            ctx.label_center(
+                rect.center().x,
+                rect.center().y - 10.0,
+                title,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            ctx.label_center(
+                rect.center().x,
+                rect.center().y + 12.0,
+                detail,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+        }
+    }
+}
+
 /// Trzy mini-wykresy: CPU systemu, pamięć i zaznaczony proces (ostatnie 60 s).
 fn paint_charts(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     let theme = *ctx.theme;
     let gap = 12.0;
-    let card_w = ((rect.width() - 2.0 * gap) / 3.0).max(0.0);
     let memory = if app.snapshot.system.memory_total_kib == 0 {
         "—".to_owned()
     } else {
@@ -363,35 +744,184 @@ fn paint_charts(app: &App, ctx: &mut PaintCtx, rect: Rect) {
         .selected_process()
         .map(|process| format_cpu(process.cpu_percent))
         .unwrap_or_else(|| "—".to_owned());
-    let cards = [
-        (
-            tr("CPU"),
-            format_cpu(app.snapshot.system.cpu_percent),
-            &app.charts.system_cpu,
-            theme.colors.accent,
-        ),
-        (
-            tr("Memory"),
-            memory,
-            &app.charts.system_memory,
-            theme.colors.warning,
-        ),
-        (
-            tr("Process"),
-            process,
-            &app.charts.selected_cpu,
-            theme.colors.success,
-        ),
-    ];
-    for (index, (title, value, history, color)) in cards.into_iter().enumerate() {
-        let card = Rect::from_xywh(
+
+    let per_core = &app.snapshot.per_core;
+    // Karta rdzeni ma sens dopiero przy kilku CPU i wystarczającej szerokości.
+    let show_cores = per_core.len() > 1 && rect.width() >= 720.0;
+    let count = if show_cores { 4.0 } else { 3.0 };
+    let card_w = ((rect.width() - (count - 1.0) * gap) / count).max(0.0);
+    let card = |index: usize| {
+        Rect::from_xywh(
             rect.x() + index as f64 * (card_w + gap),
             rect.y(),
             card_w,
             rect.height(),
-        );
-        paint_chart_card(ctx, card, &title, &value, history, color);
+        )
+    };
+
+    let mut slot = 0usize;
+    paint_chart_card(
+        ctx,
+        card(slot),
+        &tr("CPU"),
+        &format_cpu(app.snapshot.system.cpu_percent),
+        &app.charts.system_cpu,
+        &app.charts.per_core,
+        theme.colors.accent,
+    );
+    slot += 1;
+    if show_cores {
+        paint_cores_card(ctx, card(slot), per_core);
+        slot += 1;
     }
+    paint_chart_card(
+        ctx,
+        card(slot),
+        &tr("Memory"),
+        &memory,
+        &app.charts.system_memory,
+        &[],
+        theme.colors.warning,
+    );
+    slot += 1;
+    paint_chart_card(
+        ctx,
+        card(slot),
+        &tr("Process"),
+        &process,
+        &app.charts.selected_cpu,
+        &[],
+        theme.colors.success,
+    );
+}
+
+/// Karta „CPU cores”: każdy rdzeń ma własny kolor i pasek zajętości.
+fn paint_cores_card(ctx: &mut PaintCtx, card: Rect, cores: &[f32]) {
+    let theme = *ctx.theme;
+    paint_card(ctx, card);
+    let pad = 12.0;
+    let inner = card.deflate(Insets::new(pad, pad, pad, pad));
+    let cap = theme.typography.caption.size;
+    let average = if cores.is_empty() {
+        0.0
+    } else {
+        cores.iter().sum::<f32>() / cores.len() as f32
+    };
+
+    ctx.label_left_fit(
+        inner.x(),
+        inner.y() + 8.0,
+        &tr("CPU cores"),
+        cap,
+        weight::MEDIUM,
+        theme.colors.dim_text,
+        inner.width() * 0.5,
+    );
+    ctx.label_right_fit(
+        inner.right(),
+        inner.y() + 8.0,
+        &format_cpu(average),
+        cap,
+        weight::MEDIUM,
+        theme.colors.text,
+        inner.width() * 0.45,
+    );
+
+    let plot = Rect::from_xywh(
+        inner.x(),
+        inner.y() + 24.0,
+        inner.width(),
+        (inner.height() - 24.0).max(0.0),
+    );
+    if plot.height() <= 0.0 || cores.is_empty() {
+        return;
+    }
+
+    let n = cores.len();
+    let cols = if n > 16 && plot.width() >= 190.0 {
+        3
+    } else if n > 8 && plot.width() >= 140.0 {
+        2
+    } else {
+        1
+    };
+    let mut rows = (n + cols - 1) / cols;
+    // Nie rozdrabniajmy pasków poniżej ~9 px — lepiej pokazać mniej rdzeni.
+    while rows as f64 * 9.0 > plot.height() && rows > 1 {
+        rows -= 1;
+    }
+    let shown = (rows * cols).min(n);
+    let row_h = (plot.height() / rows as f64).max(1.0);
+    let col_w = plot.width() / cols as f64;
+    let label_w = 16.0_f64.min(col_w * 0.35);
+
+    for index in 0..shown {
+        let col = index % cols;
+        let row = index / cols;
+        let x = plot.x() + col as f64 * col_w;
+        let cy = plot.y() + row as f64 * row_h + row_h / 2.0;
+        ctx.label_left(
+            x,
+            cy,
+            &index.to_string(),
+            cap,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+        let bar = Rect::from_xywh(x + label_w, cy - 2.0, (col_w - label_w - 8.0).max(0.0), 4.0);
+        if bar.width() <= 0.0 {
+            continue;
+        }
+        ctx.scene
+            .fill_rounded_rect(bar, 2.0, theme.colors.dim_text.with_alpha(0.22));
+        let fraction = (cores[index] as f64 / 100.0).clamp(0.0, 1.0);
+        if fraction > 0.0 {
+            ctx.scene.fill_rounded_rect(
+                Rect::from_xywh(
+                    bar.x(),
+                    bar.y(),
+                    (bar.width() * fraction).max(2.0),
+                    bar.height(),
+                ),
+                2.0,
+                core_color(index),
+            );
+        }
+    }
+
+    if n > shown {
+        let col = shown % cols;
+        let row = shown / cols;
+        let x = plot.x() + col as f64 * col_w;
+        let cy = plot.y() + row as f64 * row_h + row_h / 2.0;
+        ctx.label_left(
+            x,
+            cy,
+            &format!("+{}", n - shown),
+            cap,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+}
+
+/// Wyraźne kolory rdzeni (czytelne na jasnym i ciemnym motywie).
+fn core_color(index: usize) -> Color {
+    const PALETTE: [Color; 12] = [
+        Color::from_rgba8(0x35, 0x84, 0xe4, 0xff),
+        Color::from_rgba8(0xe0, 0x6c, 0x75, 0xff),
+        Color::from_rgba8(0x98, 0xc3, 0x79, 0xff),
+        Color::from_rgba8(0xe5, 0xc0, 0x7b, 0xff),
+        Color::from_rgba8(0xc6, 0x78, 0xdd, 0xff),
+        Color::from_rgba8(0x56, 0xb6, 0xc2, 0xff),
+        Color::from_rgba8(0xff, 0x8a, 0x65, 0xff),
+        Color::from_rgba8(0x7c, 0xc4, 0xff, 0xff),
+        Color::from_rgba8(0xe2, 0x9b, 0xff, 0xff),
+        Color::from_rgba8(0x74, 0xd5, 0xe0, 0xff),
+        Color::from_rgba8(0xb5, 0xe8, 0x90, 0xff),
+        Color::from_rgba8(0xff, 0xd6, 0x8a, 0xff),
+    ];
+    PALETTE[index % PALETTE.len()]
 }
 
 fn paint_chart_card(
@@ -400,6 +930,7 @@ fn paint_chart_card(
     title: &str,
     value: &str,
     history: &ChartHistory,
+    cores: &[ChartHistory],
     color: Color,
 ) {
     let theme = *ctx.theme;
@@ -449,27 +980,39 @@ fn paint_chart_card(
         theme.colors.border,
     );
 
-    let len = history.samples.len();
-    if len == 0 {
-        return;
-    }
     let capacity = crate::app::CHART_SAMPLES as f64;
     let step = if capacity > 1.0 {
         plot.width() / (capacity - 1.0)
     } else {
         0.0
     };
-    let points: Vec<Point> = history
-        .samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            let x = plot.right() - (len - 1 - index) as f64 * step;
-            let y = plot.bottom() - plot.height() * (*sample as f64).clamp(0.0, 1.0);
-            Point::new(x, y)
-        })
-        .collect();
+    let points_for = |history: &ChartHistory| -> Vec<Point> {
+        let len = history.samples.len();
+        history
+            .samples
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| {
+                let x = plot.right() - (len - 1 - index) as f64 * step;
+                let y = plot.bottom() - plot.height() * (*sample as f64).clamp(0.0, 1.0);
+                Point::new(x, y)
+            })
+            .collect()
+    };
 
+    // Rdzenie rysujemy cienko i półprzezroczyste, żeby nie przykryć agregatu.
+    for (index, core) in cores.iter().enumerate() {
+        if core.samples.len() >= 2 {
+            let points = points_for(core);
+            ctx.scene
+                .stroke_polyline(&points, 1.0, core_color(index).with_alpha(0.5));
+        }
+    }
+
+    let points = points_for(history);
+    if points.is_empty() {
+        return;
+    }
     if points.len() >= 2 {
         let mut area = points.clone();
         area.push(Point::new(plot.right(), plot.bottom()));
@@ -779,14 +1322,23 @@ fn paint_row(
             theme.colors.dim_text,
         );
 
-        let name_width = (cols.name_right - cols.name_left).max(0.0);
+        let depth = app.tree_depth.get(&process.pid).copied().unwrap_or(0);
+        let name_left = cols.name_left + depth as f64 * 14.0;
+        if depth > 0 {
+            // Krótka pozioma kreska łącząca dziecko z rodzicem w drzewie.
+            ctx.scene.fill_rect(
+                Rect::from_xywh(name_left - 9.0, cy - 0.5, 6.0, 1.0),
+                theme.colors.border,
+            );
+        }
+        let name_width = (cols.name_right - name_left).max(0.0);
         let name = ellipsize(ctx, &process.name, name_width, body, name_weight);
         let name_color = match process.state {
             'Z' => theme.colors.error,
             'T' | 't' => theme.colors.warning,
             _ => theme.colors.text,
         };
-        ctx.label_left(cols.name_left, cy, &name, body, name_weight, name_color);
+        ctx.label_left(name_left, cy, &name, body, name_weight, name_color);
 
         let cpu = format_cpu(process.cpu_percent);
         let cpu_color = cpu_color(&theme, process.cpu_percent);
@@ -1022,6 +1574,33 @@ struct DetailInfo {
 fn paint_status(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     let theme = *ctx.theme;
     let cap = theme.typography.caption.size;
+    if app.tab == Tab::Privacy {
+        let data = &app.security;
+        let parts = [
+            format!(
+                "{}: {}",
+                tr("Privacy monitor"),
+                if data.enabled { tr("On") } else { tr("Off") }
+            ),
+            tr_args(
+                "{count} active",
+                &[("count", &data.activities.len().to_string())],
+            ),
+            tr_args(
+                "{count} pending",
+                &[("count", &data.prompts.len().to_string())],
+            ),
+        ];
+        ctx.label_left(
+            rect.x() + 2.0,
+            rect.center().y,
+            &parts.join("  ·  "),
+            cap,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+        return;
+    }
     let total = app.snapshot.processes.len();
     let shown = app.filtered.len();
     let mut parts = Vec::new();
@@ -1234,16 +1813,33 @@ pub fn handle_events(
         return;
     }
 
-    let layout = chrome(size, theme, text, app.search_active, app.show_charts);
-    app.list_viewport = layout.list_body;
-    app.scroll
-        .configure(layout.list_body, app.filtered.len() as f64 * ROW_HEIGHT);
+    let layout = chrome(
+        size,
+        theme,
+        text,
+        app.search_active,
+        app.show_charts && app.tab == Tab::Processes,
+    );
+    let privacy = app.tab == Tab::Privacy;
+    if privacy {
+        let total = privacy_total_height(app);
+        app.security_scroll.configure(layout.content, total);
+    } else {
+        app.list_viewport = layout.list_body;
+        app.scroll
+            .configure(layout.list_body, app.filtered.len() as f64 * ROW_HEIGHT);
+    }
     let header = HeaderBar::new().controls(ControlsSide::Right);
 
     for event in events {
         // Przeciąganie paska przewijania ma pierwszeństwo przed klikaniem treści.
+        let active_scroll = if privacy {
+            &mut app.security_scroll
+        } else {
+            &mut app.scroll
+        };
         if matches!(event, Event::PointerButton(_) | Event::PointerMotion { .. })
-            && app.scroll.handle_pointer(event, theme) != ScrollDrag::Ignored
+            && active_scroll.handle_pointer(event, theme) != ScrollDrag::Ignored
         {
             continue;
         }
@@ -1252,12 +1848,22 @@ pub fn handle_events(
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
             {
+                app.search.cancel_drag();
                 if let Some(control) = header.control_at(layout.header, theme, button.position) {
                     match control {
                         WindowControl::Minimize => app.pending_minimize = true,
                         WindowControl::Maximize => app.pending_maximize = true,
                         WindowControl::Close => app.pending_close = true,
                     }
+                    continue;
+                }
+
+                if layout.tab_processes.contains(button.position) {
+                    app.set_tab(Tab::Processes);
+                    continue;
+                }
+                if layout.tab_privacy.contains(button.position) {
+                    app.set_tab(Tab::Privacy);
                     continue;
                 }
 
@@ -1276,6 +1882,9 @@ pub fn handle_events(
                         if app.search.clear_at(search, theme, button.position) {
                             app.search.clear();
                             app.recompute();
+                        } else {
+                            // Klik ustawia kursor; ruch powyżej progu przesuwa okno.
+                            app.search.begin_drag(button.position);
                         }
                         app.search.set_focused(true);
                         continue;
@@ -1302,7 +1911,7 @@ pub fn handle_events(
                     && button.state == ButtonState::Pressed =>
             {
                 // PPM na wierszu: zaznacz proces i otwórz menu kontekstowe.
-                if layout.list_body.contains(button.position) {
+                if !privacy && layout.list_body.contains(button.position) {
                     let pid = app
                         .hits
                         .iter()
@@ -1322,6 +1931,9 @@ pub fn handle_events(
             }
             Event::PointerMotion { position, .. } => {
                 app.pointer = Some(*position);
+                if app.search.take_window_drag(*position, 5.0) {
+                    app.pending_move = true;
+                }
                 app.controls_hover = header.control_at(layout.header, theme, *position);
                 if let Some(search) = layout.search {
                     app.search
@@ -1335,8 +1947,16 @@ pub fn handle_events(
                 app.controls_hover = None;
                 app.search.set_hover_clear(false);
             }
+            Event::PointerButton(button) if button.state == ButtonState::Released => {
+                app.search.cancel_drag();
+            }
             Event::Scroll(scroll) => {
-                if layout.list_body.contains(scroll.position) {
+                if privacy {
+                    if layout.content.contains(scroll.position) {
+                        app.security_scroll
+                            .on_scroll(scroll.notches_y() * 80.0, layout.content);
+                    }
+                } else if layout.list_body.contains(scroll.position) {
                     app.scroll
                         .on_scroll(scroll.notches_y() * ROW_HEIGHT * 3.0, layout.list_body);
                 }
@@ -1620,6 +2240,8 @@ fn apply_action(app: &mut App, action: Action) {
         Action::ToggleOnlyMine => app.toggle_only_mine(),
         Action::EndSelected => app.ask_end(false),
         Action::ForceKillSelected => app.ask_end(true),
+        Action::Tab(tab) => app.set_tab(tab),
+        Action::SecurityDecision { index, allow } => app.decide_security(index, allow),
     }
 }
 
@@ -1631,8 +2253,13 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
                 return;
             }
             KEY_R => {
-                app.refresh();
-                app.show_toast(tr("Process list refreshed"));
+                if app.tab == Tab::Privacy {
+                    app.refresh_security();
+                    app.show_toast(tr("Privacy refreshed"));
+                } else {
+                    app.refresh();
+                    app.show_toast(tr("Process list refreshed"));
+                }
                 return;
             }
             KEY_F => {
@@ -1642,6 +2269,14 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
             }
             KEY_G => {
                 app.toggle_charts();
+                return;
+            }
+            KEY_P => {
+                app.toggle_privacy();
+                return;
+            }
+            KEY_T => {
+                app.toggle_tree();
                 return;
             }
             _ => {}
@@ -1663,6 +2298,19 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
                 KEY_V => app.pending_paste = true,
                 _ => {}
             }
+        }
+        return;
+    }
+
+    if app.tab == Tab::Privacy {
+        match key.keysym {
+            KEY_ESCAPE => app.set_tab(Tab::Processes),
+            KEY_F5 => {
+                app.refresh_security();
+                app.show_toast(tr("Privacy refreshed"));
+            }
+            KEY_F1 => app.show_about(),
+            _ => {}
         }
         return;
     }
@@ -2229,6 +2877,58 @@ mod tests {
             .hits
             .iter()
             .any(|(action, _)| *action == Action::Sort(SortKey::Cpu)));
+    }
+
+    #[test]
+    fn privacy_tab_paints_and_allows_without_writing() {
+        let mut app = demo_app();
+        app.security = crate::security::SecurityData {
+            enabled: true,
+            activities: vec![crate::security::Activity {
+                app: "firefox".into(),
+                name: "Firefox".into(),
+                caps: vec!["mic".into(), "network".into()],
+                pids: vec![20],
+                remote: Some("1.1.1.1:443".into()),
+                status: Status::Ask,
+            }],
+            prompts: vec![crate::security::Prompt {
+                id: "firefox:mic".into(),
+                app: "firefox".into(),
+                name: "Firefox".into(),
+                cap: "mic".into(),
+                remote: None,
+            }],
+            decisions: vec![crate::security::DecisionRow {
+                app: "steam".into(),
+                allow: false,
+                caps: vec!["camera".into()],
+            }],
+            log: vec!["1796 prompt app=firefox cap=mic".into()],
+        };
+        app.set_tab(Tab::Privacy);
+
+        let size = Size::new(980.0, 700.0);
+        let theme = Theme::dark();
+        let text = TextEngine::system();
+        let mut scene = Scene::new();
+        paint(&mut app, &mut scene, size, &theme, &text);
+
+        let (_, rect) = app
+            .hits
+            .iter()
+            .find(|(action, _)| matches!(action, Action::SecurityDecision { allow: true, .. }))
+            .copied()
+            .expect("przycisk Zezwól");
+        let events = vec![Event::PointerButton(PointerEvent {
+            position: rect.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        })];
+        handle_events(&mut app, &events, size, &theme, &text);
+        assert!(app.security.prompts.is_empty());
+        assert_eq!(app.tab, Tab::Privacy);
     }
 
     #[test]

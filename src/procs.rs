@@ -342,6 +342,30 @@ pub fn parse_uptime(text: &str) -> Duration {
     Duration::from_secs_f64(secs.max(0.0))
 }
 
+/// Takty CPU z `/proc/stat` dla jednego rdzenia (lub linii `cpu`).
+///
+/// `total` to suma wszystkich kolumn poza `guest`/`guest_nice` (są już wliczone
+/// w `user`/`nice`), a `idle` to `idle + iowait` — dzięki temu procent zgadza się
+/// z `htop`/`top`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CoreTicks {
+    pub total: u64,
+    pub idle: u64,
+}
+
+impl CoreTicks {
+    /// Procent zajętości między dwiema próbkami (0–100, uśredniony po rdzeniach
+    /// tylko wtedy, gdy `self` pochodzi z linii `cpu`).
+    pub fn usage_percent(self, previous: Self) -> f32 {
+        let total = self.total.saturating_sub(previous.total);
+        if total == 0 {
+            return 0.0;
+        }
+        let idle = self.idle.saturating_sub(previous.idle).min(total);
+        (((total - idle) as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+    }
+}
+
 /// Suma taktów wszystkich CPU z pierwszej linii `/proc/stat`.
 pub fn parse_cpu_total(text: &str) -> Option<u64> {
     let line = text.lines().next()?;
@@ -350,6 +374,41 @@ pub fn parse_cpu_total(text: &str) -> Option<u64> {
         return None;
     }
     Some(fields.filter_map(|value| value.parse::<u64>().ok()).sum())
+}
+
+/// Parsuje `/proc/stat` na linię zbiorczą (`cpu`) i osobne rdzenie (`cpu0…`).
+///
+/// Kolejność kolumn: `user nice system idle iowait irq softirq steal guest
+/// guest_nice`. `guest`/`guest_nice` są pomijane, bo kernel wlicza je do
+/// `user`/`nice` (podwójne liczenie zawyżało użycie).
+pub fn parse_cpu_ticks(text: &str) -> (CoreTicks, Vec<CoreTicks>) {
+    let mut aggregate = CoreTicks::default();
+    let mut cores = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(name) = fields.next() else {
+            continue;
+        };
+        if !name.starts_with("cpu") {
+            continue;
+        }
+        let values: Vec<u64> = fields
+            .filter_map(|value| value.parse::<u64>().ok())
+            .collect();
+        if values.len() < 4 {
+            continue;
+        }
+        let get = |index: usize| values.get(index).copied().unwrap_or(0);
+        let total = get(0) + get(1) + get(2) + get(3) + get(4) + get(5) + get(6) + get(7);
+        let idle = get(3) + get(4);
+        let ticks = CoreTicks { total, idle };
+        if name == "cpu" {
+            aggregate = ticks;
+        } else if name[3..].chars().all(|ch| ch.is_ascii_digit()) {
+            cores.push(ticks);
+        }
+    }
+    (aggregate, cores)
 }
 
 /// Mapa UID → nazwa użytkownika z `/etc/passwd`.
@@ -410,8 +469,14 @@ pub struct Snapshot {
     pub processes: Vec<Process>,
     pub system: SystemInfo,
     pub taken: Instant,
-    /// Suma taktów wszystkich CPU (do liczenia obciążenia systemu).
+    /// Suma taktów wszystkich CPU (zgodność ze starszym kodem).
     pub total_jiffies: u64,
+    /// Taktówka linii zbiorczej `cpu` (delta → użycie całego systemu).
+    pub cpu_ticks: CoreTicks,
+    /// Taktówka każdego rdzenia (`cpu0…`) w kolejności z `/proc/stat`.
+    pub core_ticks: Vec<CoreTicks>,
+    /// Użycie każdego rdzenia w procentach (0–100) z ostatniej delty.
+    pub per_core: Vec<f32>,
 }
 
 impl Default for Snapshot {
@@ -421,6 +486,9 @@ impl Default for Snapshot {
             system: SystemInfo::default(),
             taken: Instant::now(),
             total_jiffies: 0,
+            cpu_ticks: CoreTicks::default(),
+            core_ticks: Vec::new(),
+            per_core: Vec::new(),
         }
     }
 }
@@ -435,12 +503,25 @@ impl Snapshot {
                     .saturating_duration_since(snapshot.taken)
                     .as_secs_f64()
             })
-            .filter(|secs| *secs >= 0.05);
+            // Zbyt krótka próbka to szum kwantyzacji, zbyt długa (np. okno bez
+            // fokusu) daje średnią z minut zamiast chwilowego użycia jak w htop.
+            .filter(|secs| (0.05..=5.0).contains(secs));
+        let fresh = elapsed.is_some();
         let ticks = clock_ticks() as f64;
         let page_kib = page_size_kib();
-        let cpu_count = std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1);
+        // Jedno odczytanie `/proc/stat` daje linię zbiorczą i wszystkie rdzenie.
+        // Liczbę CPU bierzemy stąd (a nie z `available_parallelism`, który
+        // w kontenerach/cgroupach potrafi zwrócić 1 i zawyżyć użycie do 100%).
+        let (cpu_ticks, core_ticks) = fs::read_to_string("/proc/stat")
+            .map(|text| parse_cpu_ticks(&text))
+            .unwrap_or_default();
+        let cpu_count = if core_ticks.is_empty() {
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+        } else {
+            core_ticks.len()
+        };
         let users = fs::read_to_string("/etc/passwd")
             .map(|text| parse_passwd(&text))
             .unwrap_or_default();
@@ -538,20 +619,24 @@ impl Snapshot {
         let (memory_total_kib, memory_available_kib) = fs::read_to_string("/proc/meminfo")
             .map(|text| parse_meminfo(&text))
             .unwrap_or((0, 0));
-        let total_jiffies = fs::read_to_string("/proc/stat")
-            .ok()
-            .and_then(|text| parse_cpu_total(&text))
-            .unwrap_or(0);
-        let system_cpu = prev
-            .zip(elapsed)
-            .map(|(snapshot, seconds)| {
-                if snapshot.total_jiffies == 0 {
-                    return 0.0;
-                }
-                let delta = total_jiffies.saturating_sub(snapshot.total_jiffies) as f64;
-                (delta / ticks / seconds / cpu_count as f64 * 100.0).clamp(0.0, 100.0) as f32
-            })
-            .unwrap_or(0.0);
+        let total_jiffies = cpu_ticks.total;
+        // Użycie całego systemu = delta (total - idle) / delta total. Linia `cpu`
+        // sumuje wszystkie rdzenie, więc NIE dzielimy jeszcze raz przez `cpu_count`.
+        let system_cpu = if fresh {
+            prev.map(|snapshot| cpu_ticks.usage_percent(snapshot.cpu_ticks))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        // Osobno każdy rdzeń — do kolorowych pasków na wykresach.
+        let per_core: Vec<f32> = match prev {
+            Some(snapshot) if fresh && snapshot.core_ticks.len() == core_ticks.len() => core_ticks
+                .iter()
+                .zip(&snapshot.core_ticks)
+                .map(|(current, previous)| current.usage_percent(*previous))
+                .collect(),
+            _ => vec![0.0; core_ticks.len()],
+        };
 
         Snapshot {
             processes,
@@ -569,6 +654,9 @@ impl Snapshot {
             },
             taken,
             total_jiffies,
+            cpu_ticks,
+            core_ticks,
+            per_core,
         }
     }
 }
@@ -668,6 +756,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_per_core_cpu_ticks_without_double_counting_guest() {
+        let text = "cpu  100 20 30 400 5 6 7 8 9 10\n\
+                    cpu0 10 2 3 40 1 2 3 4 5 6\n\
+                    cpu1 90 18 27 360 4 4 4 4 4 4\n\
+                    intr 1 2 3\n";
+        let (all, cores) = parse_cpu_ticks(text);
+        assert_eq!(cores.len(), 2);
+        // `guest`/`guest_nice` (9, 10) są już w `user`/`nice` — nie dodajemy.
+        assert_eq!(all.total, 100 + 20 + 30 + 400 + 5 + 6 + 7 + 8);
+        assert_eq!(all.idle, 400 + 5);
+        assert_eq!(cores[0].total, 10 + 2 + 3 + 40 + 1 + 2 + 3 + 4);
+        assert_eq!(cores[0].idle, 40 + 1);
+
+        let previous = CoreTicks {
+            total: 1_000,
+            idle: 800,
+        };
+        let current = CoreTicks {
+            total: 1_200,
+            idle: 900,
+        };
+        // 100 taktów zajętych z 200 = 50%.
+        assert!((current.usage_percent(previous) - 50.0).abs() < 0.01);
+        assert_eq!(current.usage_percent(current), 0.0);
+    }
+
+    #[test]
     fn parses_passwd_and_keeps_first_entry() {
         let users = parse_passwd(
             "root:x:0:0:root:/root:/bin/bash\npatryk:x:1000:1000::/home/patryk:/bin/sh\nother:x:1000:1000::/:/bin/sh\n",
@@ -727,7 +842,12 @@ mod tests {
             .iter()
             .any(|process| process.pid == std::process::id()));
         assert!(snapshot.system.memory_total_kib > 0);
-        assert!(snapshot.system.cpu_count >= 1);
+        assert_eq!(snapshot.per_core.len(), snapshot.core_ticks.len());
+        if !snapshot.core_ticks.is_empty() {
+            assert_eq!(snapshot.system.cpu_count, snapshot.core_ticks.len());
+        } else {
+            assert!(snapshot.system.cpu_count >= 1);
+        }
         assert!(snapshot.system.uptime > Duration::ZERO);
     }
 }

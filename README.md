@@ -51,6 +51,11 @@ Menedżer procesów i monitor systemu środowiska Luna na libLunie. Czyta wyłą
   (odśwież), `Ctrl+Q` (zamknij), `F1` (o aplikacji).
 - **Bezpieczeństwo** — `starttime` chroni przed wysłaniem sygnału do procesu po
   recyklingu PID; bez fokusu okno nie odpytuje `/proc`.
+- **Prywatność** — zakładka obok listy procesów (`Ctrl+P`, też w menu) czyta
+  stan `luna-security`: aktywności mikrofonu/kamery/sieci, oczekujące prośby,
+  zapisane decyzje i ostatnie wpisy dziennika. Przyciski **Zezwól**/**Odmów**
+  dopisują decyzję do pliku `decision`, więc modal w powłoce i ta zakładka
+  korzystają z jednego źródła prawdy. Aplikacja nadal nie wymaga roota.
 
 ## Uruchamianie
 

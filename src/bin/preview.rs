@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use libluna_core::{Rect, Size, Theme};
 use libluna_i18n::{set_locale, Locale};
-use libluna_render::{Scene, SoftwareRenderer, TextEngine};
+use libluna_render::gpu::GpuRenderer;
+use libluna_render::{Renderer, Scene, SoftwareRenderer, TextEngine};
 use luna_tasks::app::{App, Confirm};
 use luna_tasks::prefs::Prefs;
 use luna_tasks::procs::{Process, Snapshot, SystemInfo};
@@ -116,6 +117,8 @@ fn demo_app() -> App {
             uptime: Duration::from_secs(38_520),
             load: [0.82, 0.67, 0.54],
         },
+        // Przykładowe obciążenie rdzeni — podgląd kolorowych pasków.
+        per_core: vec![18.0, 44.0, 6.0, 72.0, 31.0, 9.0, 55.0, 23.0],
         ..Snapshot::default()
     };
     let mut app = App::with_snapshot(snapshot, Prefs::default());
@@ -145,6 +148,21 @@ fn seed_charts(app: &mut App) {
             .selected_cpu
             .push(0.10 + 0.07 * (t * 0.31).sin() + 0.03 * (t * 0.9).cos());
     }
+    // Kolorowe linie rdzeni w karcie CPU (podgląd dokumentacji).
+    app.charts.per_core = (0..8)
+        .map(|core| {
+            let mut history = luna_tasks::app::ChartHistory::default();
+            for i in 0..60 {
+                let t = i as f32;
+                let phase = core as f32 * 0.9;
+                history.push(
+                    0.12 + 0.22 * (t * 0.18 + phase).sin().abs()
+                        + 0.10 * (t * 0.5 + phase).cos().abs(),
+                );
+            }
+            history
+        })
+        .collect();
     app.charts.pid = Some(4210);
 }
 
@@ -154,9 +172,15 @@ fn save(app: &mut App, theme: &Theme, text: &TextEngine, name: &str) -> Result<(
 
     let width = SIZE.width.round() as u32;
     let height = SIZE.height.round() as u32;
-    let mut renderer = SoftwareRenderer::new(width, height);
-    renderer.draw(&scene, 1.0, theme.colors.window_bg);
-    let png = renderer.encode_png().ok_or("nie udało się zakodować PNG")?;
+    let png = if std::env::var_os("LUNA_PREVIEW_GPU").is_some() {
+        let mut renderer = GpuRenderer::new(width, height)?;
+        renderer.draw(&scene, 1.0, theme.colors.window_bg);
+        renderer.encode_png().ok_or("nie udało się zakodować PNG")?
+    } else {
+        let mut renderer = SoftwareRenderer::new(width, height);
+        renderer.draw(&scene, 1.0, theme.colors.window_bg);
+        renderer.encode_png().ok_or("nie udało się zakodować PNG")?
+    };
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/images")
         .join(name);

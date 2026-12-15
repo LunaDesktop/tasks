@@ -5,7 +5,7 @@
 //! powtarza całego układu, a podglądy headless mogą narysować dowolny stan.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use libluna_widgets::{
 
 use crate::prefs::Prefs;
 use crate::procs::{self, Process, Snapshot};
+use crate::security::{self, SecurityData};
 
 /// Odstęp między próbkami `/proc`.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -52,19 +53,26 @@ impl ChartHistory {
     }
 }
 
-/// Historia wykresów: system, pamięć i zaznaczony proces.
+/// Historia wykresów: system, pamięć, zaznaczony proces i osobne rdzenie.
 #[derive(Debug, Clone, Default)]
 pub struct Charts {
     pub system_cpu: ChartHistory,
     pub system_memory: ChartHistory,
     pub selected_cpu: ChartHistory,
+    /// Osobna historia każdego rdzenia (kolejność jak w `/proc/stat`).
+    pub per_core: Vec<ChartHistory>,
     /// PID, którego dotyczy `selected_cpu` (zmiana zaznaczenia czyści historię).
     pub pid: Option<u32>,
 }
 
 impl Charts {
     /// Dopisuje jedną próbkę z bieżącej migawki.
-    pub fn record(&mut self, system: &crate::procs::SystemInfo, selected: Option<(u32, f32)>) {
+    pub fn record(
+        &mut self,
+        system: &crate::procs::SystemInfo,
+        per_core: &[f32],
+        selected: Option<(u32, f32)>,
+    ) {
         self.system_cpu.push(system.cpu_percent / 100.0);
         let memory = if system.memory_total_kib == 0 {
             0.0
@@ -72,6 +80,17 @@ impl Charts {
             system.memory_used_kib() as f32 / system.memory_total_kib as f32
         };
         self.system_memory.push(memory);
+
+        // Zmiana liczby rdzeni (hotplug) restartuje tylko historię rdzeni.
+        if self.per_core.len() != per_core.len() {
+            self.per_core = (0..per_core.len())
+                .map(|_| ChartHistory::default())
+                .collect();
+        }
+        for (history, percent) in self.per_core.iter_mut().zip(per_core) {
+            history.push(*percent / 100.0);
+        }
+
         match selected {
             Some((pid, cpu)) => {
                 if self.pid != Some(pid) {
@@ -148,6 +167,26 @@ impl SortKey {
     }
 }
 
+/// Zakładka widoku.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    /// Lista procesów i wykresy (dotychczasowy widok).
+    Processes,
+    /// Aktywność mikrofonu/kamery/sieci z `luna-security`.
+    Privacy,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 2] = [Tab::Processes, Tab::Privacy];
+
+    pub fn title_key(self) -> &'static str {
+        match self {
+            Tab::Processes => "Processes",
+            Tab::Privacy => "Privacy",
+        }
+    }
+}
+
 /// Akcja interfejsu zebrana podczas rysowania klatki.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -156,6 +195,13 @@ pub enum Action {
     ToggleOnlyMine,
     EndSelected,
     ForceKillSelected,
+    /// Przełączenie zakładki (Procesy / Prywatność).
+    Tab(Tab),
+    /// Decyzja dla prośby `luna-security` (indeks w `security.prompts`).
+    SecurityDecision {
+        index: usize,
+        allow: bool,
+    },
 }
 
 /// Pozycja menu głównego.
@@ -163,7 +209,11 @@ pub enum Action {
 pub enum MenuAction {
     Refresh,
     ToggleCharts,
+    /// Przełączenie płaska lista / drzewo procesów.
+    ToggleTree,
     ToggleScope,
+    /// Przełączenie między listą procesów a prywatnością.
+    TogglePrivacy,
     About,
     Quit,
 }
@@ -190,6 +240,8 @@ pub struct Confirm {
 pub enum ContextAction {
     End,
     ForceKill,
+    Suspend,
+    Resume,
     CopyPid,
     CopyCommand,
     Details,
@@ -296,6 +348,10 @@ pub struct App {
     pub sort: SortKey,
     pub sort_asc: bool,
     pub only_mine: bool,
+    /// Czy lista jest drzewem (wcięcia po PPID) zamiast płaską listą.
+    pub tree: bool,
+    /// Głębokość w drzewie dla PID-ów (tylko w trybie drzewa).
+    pub tree_depth: HashMap<u32, usize>,
     /// PID zaznaczonego procesu (stabilny między odświeżeniami).
     pub selected: Option<u32>,
     /// Indeksy procesów po filtrze i sortowaniu.
@@ -323,8 +379,15 @@ pub struct App {
     pub list_viewport: Rect,
     pub clipboard_text: Option<String>,
     pub pending_paste: bool,
+    /// Aktywna zakładka.
+    pub tab: Tab,
+    /// Stan `luna-security` (tylko do odczytu + decyzje).
+    pub security: SecurityData,
+    /// Przewijanie zakładki „Prywatność”.
+    pub security_scroll: ScrollArea,
     next_refresh: Instant,
     next_details: Instant,
+    next_security: Instant,
 }
 
 impl Default for App {
@@ -353,6 +416,8 @@ impl App {
             sort: prefs.sort,
             sort_asc: prefs.sort_asc,
             only_mine: prefs.only_mine,
+            tree: prefs.tree,
+            tree_depth: HashMap::new(),
             selected: None,
             filtered: Vec::new(),
             scroll: ScrollArea::new(),
@@ -374,8 +439,12 @@ impl App {
             list_viewport: Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
             clipboard_text: None,
             pending_paste: false,
+            tab: Tab::Processes,
+            security: SecurityData::default(),
+            security_scroll: ScrollArea::new(),
             next_refresh: Instant::now() + REFRESH_INTERVAL,
             next_details: Instant::now(),
+            next_security: Instant::now(),
         };
         app.recompute();
         app
@@ -414,14 +483,21 @@ impl App {
             })
             .map(|(index, _)| index)
             .collect();
-        filtered.sort_by(|left, right| {
-            let order = compare(&processes[*left], &processes[*right], sort);
-            if ascending {
-                order
-            } else {
-                order.reverse()
-            }
-        });
+        if self.tree {
+            let (order, depth) = tree_order(processes, &filtered, sort, ascending);
+            filtered = order;
+            self.tree_depth = depth;
+        } else {
+            filtered.sort_by(|left, right| {
+                let order = compare(&processes[*left], &processes[*right], sort);
+                if ascending {
+                    order
+                } else {
+                    order.reverse()
+                }
+            });
+            self.tree_depth.clear();
+        }
 
         self.filtered = filtered;
         if self.selected.is_some_and(|pid| {
@@ -472,6 +548,56 @@ impl App {
         self.set_only_mine(!self.only_mine);
     }
 
+    /// Przełącza zakładkę; wejście w Prywatność od razu odświeża dane.
+    pub fn set_tab(&mut self, tab: Tab) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.search.set_focused(false);
+        if tab == Tab::Privacy {
+            self.refresh_security();
+        }
+    }
+
+    pub fn toggle_privacy(&mut self) {
+        self.set_tab(match self.tab {
+            Tab::Processes => Tab::Privacy,
+            Tab::Privacy => Tab::Processes,
+        });
+    }
+
+    /// Odświeża stan `luna-security` (tylko w trybie live — podglądy mają dane syntetyczne).
+    pub fn refresh_security(&mut self) {
+        if self.live {
+            self.security = security::load();
+        }
+        self.next_security = Instant::now() + REFRESH_INTERVAL;
+    }
+
+    /// Wysyła decyzję dla prośby do daemona (bez roota — plik `decision`).
+    pub fn decide_security(&mut self, index: usize, allow: bool) {
+        if index >= self.security.prompts.len() {
+            return;
+        }
+        if !self.live {
+            self.security.prompts.remove(index);
+            self.show_toast(if allow { tr("Allowed") } else { tr("Blocked") });
+            return;
+        }
+        let id = self.security.prompts[index].id.clone();
+        match security::decide(&id, allow) {
+            Ok(()) => {
+                self.security.prompts.remove(index);
+                self.show_toast(if allow { tr("Allowed") } else { tr("Blocked") });
+                self.refresh_security();
+            }
+            Err(err) => {
+                self.show_toast(format!("{}: {err}", tr("Could not send the decision")));
+            }
+        }
+    }
+
     pub fn save_prefs(&self) {
         if self.persist_prefs {
             Prefs {
@@ -479,6 +605,7 @@ impl App {
                 sort_asc: self.sort_asc,
                 only_mine: self.only_mine,
                 show_charts: self.show_charts,
+                tree: self.tree,
             }
             .save();
         }
@@ -515,6 +642,20 @@ impl App {
 
     pub fn toggle_charts(&mut self) {
         self.set_show_charts(!self.show_charts);
+    }
+
+    /// Włącza/wyłącza widok drzewa procesów (zapis w `tasks.conf`).
+    pub fn set_tree(&mut self, tree: bool) {
+        if self.tree == tree {
+            return;
+        }
+        self.tree = tree;
+        self.save_prefs();
+        self.recompute();
+    }
+
+    pub fn toggle_tree(&mut self) {
+        self.set_tree(!self.tree);
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>) {
@@ -586,11 +727,23 @@ impl App {
 
         let end = MenuEntry::action(tr("End process"));
         let force = MenuEntry::action(tr("Force kill"));
+        let stopped = matches!(process.state, 'T' | 't');
+        let suspend = if stopped {
+            MenuEntry::action(tr("Resume process"))
+        } else {
+            MenuEntry::action(tr("Suspend process"))
+        };
         let copy_command = MenuEntry::action(tr("Copy command line"));
         let entries = vec![
             MenuEntry::section(format!("{name} · PID {pid}")),
             if can_signal { end } else { end.disabled() },
             if can_kill { force } else { force.disabled() },
+            MenuEntry::separator(),
+            if can_signal {
+                suspend
+            } else {
+                suspend.disabled()
+            },
             MenuEntry::separator(),
             MenuEntry::action(tr("Copy PID")),
             if has_command {
@@ -617,6 +770,12 @@ impl App {
                 None,
                 Some(ContextAction::End),
                 Some(ContextAction::ForceKill),
+                None,
+                Some(if stopped {
+                    ContextAction::Resume
+                } else {
+                    ContextAction::Suspend
+                }),
                 None,
                 Some(ContextAction::CopyPid),
                 Some(ContextAction::CopyCommand),
@@ -680,6 +839,22 @@ impl App {
         match action {
             ContextAction::End => self.ask_end(false),
             ContextAction::ForceKill => self.ask_end(true),
+            ContextAction::Suspend => {
+                if let Some(pid) = pid {
+                    match procs::send_signal(pid, libc::SIGSTOP) {
+                        Ok(()) => self.show_toast(tr("Process suspended")),
+                        Err(err) => self.show_toast(format!("{}: {err}", tr("Failed"))),
+                    }
+                }
+            }
+            ContextAction::Resume => {
+                if let Some(pid) = pid {
+                    match procs::send_signal(pid, libc::SIGCONT) {
+                        Ok(()) => self.show_toast(tr("Process resumed")),
+                        Err(err) => self.show_toast(format!("{}: {err}", tr("Failed"))),
+                    }
+                }
+            }
             ContextAction::CopyPid => {
                 if let Some(pid) = pid {
                     self.clipboard_text = Some(pid.to_string());
@@ -786,7 +961,8 @@ impl App {
         let selected = self
             .selected_process()
             .map(|process| (process.pid, process.cpu_percent));
-        self.charts.record(&self.snapshot.system, selected);
+        self.charts
+            .record(&self.snapshot.system, &self.snapshot.per_core, selected);
         self.next_refresh = Instant::now() + REFRESH_INTERVAL;
         // Nagłówek otwartych szczegółów ma świeże CPU/RAM z migawki procesów
         // (wątki mają własny rytm próbkowania — patrz `update`).
@@ -823,6 +999,11 @@ impl App {
             self.refresh();
         }
 
+        // Zakładka Prywatność czyta pliki `luna-security` w tym samym rytmie.
+        if self.tab == Tab::Privacy && self.focused && Instant::now() >= self.next_security {
+            self.refresh_security();
+        }
+
         // Otwarte szczegóły próbkujemy częściej niż listę — dopiero wtedy widać,
         // który wątek naprawdę pracuje, a nie tylko średnią całego procesu.
         if self.details.is_some() && self.focused && Instant::now() >= self.next_details {
@@ -848,6 +1029,13 @@ impl App {
                 .max(Duration::from_millis(50));
             delay = Some(delay.map_or(details_delay, |current| current.min(details_delay)));
         }
+        if self.tab == Tab::Privacy {
+            let security_delay = self
+                .next_security
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(50));
+            delay = Some(delay.map_or(security_delay, |current| current.min(security_delay)));
+        }
         animating |= self.toast.is_animating();
         Update { animating, delay }
     }
@@ -868,6 +1056,18 @@ impl App {
                 tr("Show charts")
             })
             .shortcut("Ctrl+G"),
+            MenuEntry::action(if self.tree {
+                tr("Flat process list")
+            } else {
+                tr("Process tree")
+            })
+            .shortcut("Ctrl+T"),
+            MenuEntry::action(if self.tab == Tab::Privacy {
+                tr("Show processes")
+            } else {
+                tr("Privacy")
+            })
+            .shortcut("Ctrl+P"),
             MenuEntry::separator(),
             MenuEntry::action(scope),
             MenuEntry::separator(),
@@ -881,6 +1081,8 @@ impl App {
             actions: vec![
                 Some(MenuAction::Refresh),
                 Some(MenuAction::ToggleCharts),
+                Some(MenuAction::ToggleTree),
+                Some(MenuAction::TogglePrivacy),
                 None,
                 Some(MenuAction::ToggleScope),
                 None,
@@ -903,6 +1105,8 @@ impl App {
                 self.show_toast(tr("Process list refreshed"));
             }
             Some(MenuAction::ToggleCharts) => self.toggle_charts(),
+            Some(MenuAction::ToggleTree) => self.toggle_tree(),
+            Some(MenuAction::TogglePrivacy) => self.toggle_privacy(),
             Some(MenuAction::ToggleScope) => self.toggle_only_mine(),
             Some(MenuAction::About) => self.show_about(),
             Some(MenuAction::Quit) => self.pending_close = true,
@@ -937,6 +1141,68 @@ pub fn matches_query(process: &Process, query: &str) -> bool {
         || process.name.to_lowercase().contains(&query)
         || process.cmdline.to_lowercase().contains(&query)
         || process.user.to_lowercase().contains(&query)
+}
+
+/// Ustawia procesy w kolejności drzewa (DFS po PPID) i zwraca głębokość wcięć.
+///
+/// Rodzeństwo i korzenie sortujemy tym samym kluczem co płaska lista, więc
+/// tryb drzewa nie gubi sortowania CPU/pamięci na najwyższym poziomie.
+fn tree_order(
+    processes: &[Process],
+    filtered: &[usize],
+    sort: SortKey,
+    ascending: bool,
+) -> (Vec<usize>, HashMap<u32, usize>) {
+    let allowed: HashSet<u32> = filtered.iter().map(|index| processes[*index].pid).collect();
+    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for &index in filtered {
+        let process = &processes[index];
+        if process.ppid != process.pid && allowed.contains(&process.ppid) {
+            children.entry(process.ppid).or_default().push(index);
+        } else {
+            roots.push(index);
+        }
+    }
+
+    let by_sort = |left: &usize, right: &usize| {
+        let order = compare(&processes[*left], &processes[*right], sort);
+        if ascending {
+            order
+        } else {
+            order.reverse()
+        }
+    };
+    roots.sort_by(by_sort);
+    for list in children.values_mut() {
+        list.sort_by(by_sort);
+    }
+
+    let mut order = Vec::with_capacity(filtered.len());
+    let mut depth = HashMap::with_capacity(filtered.len());
+    let mut stack: Vec<(usize, usize)> = roots.iter().rev().map(|&index| (index, 0)).collect();
+    while let Some((index, level)) = stack.pop() {
+        let pid = processes[index].pid;
+        if depth.contains_key(&pid) {
+            continue;
+        }
+        depth.insert(pid, level);
+        order.push(index);
+        if let Some(list) = children.get(&pid) {
+            for &child in list.iter().rev() {
+                stack.push((child, level + 1));
+            }
+        }
+    }
+    // Zabezpieczenie przed cyklem PPID — żaden wiersz nie może zniknąć z listy.
+    for &index in filtered {
+        let pid = processes[index].pid;
+        if !depth.contains_key(&pid) {
+            depth.insert(pid, 0);
+            order.push(index);
+        }
+    }
+    (order, depth)
 }
 
 fn compare(left: &Process, right: &Process, key: SortKey) -> Ordering {
@@ -1218,6 +1484,7 @@ mod tests {
             vec![
                 ContextAction::End,
                 ContextAction::ForceKill,
+                ContextAction::Suspend,
                 ContextAction::CopyPid,
                 ContextAction::CopyCommand,
                 ContextAction::Details,
@@ -1271,6 +1538,24 @@ mod tests {
     }
 
     #[test]
+    fn privacy_tab_switches_and_decides_without_writing() {
+        let mut app = app_with(vec![]);
+        app.security.prompts.push(crate::security::Prompt {
+            id: "firefox:mic".into(),
+            app: "firefox".into(),
+            name: "Firefox".into(),
+            cap: "mic".into(),
+            remote: None,
+        });
+        app.set_tab(Tab::Privacy);
+        assert_eq!(app.tab, Tab::Privacy);
+        app.decide_security(0, true);
+        assert!(app.security.prompts.is_empty());
+        app.toggle_privacy();
+        assert_eq!(app.tab, Tab::Processes);
+    }
+
+    #[test]
     fn menu_lists_refresh_scope_about_and_quit() {
         let mut app = app_with(vec![]);
         app.open_menu(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
@@ -1281,11 +1566,68 @@ mod tests {
             vec![
                 MenuAction::Refresh,
                 MenuAction::ToggleCharts,
+                MenuAction::ToggleTree,
+                MenuAction::TogglePrivacy,
                 MenuAction::ToggleScope,
                 MenuAction::About,
                 MenuAction::Quit
             ]
         );
+    }
+
+    #[test]
+    fn tree_view_orders_parents_before_children() {
+        let mut parent = process(10, "parent", 1000, 50.0, 500);
+        parent.ppid = 1;
+        let mut child = process(20, "child", 1000, 5.0, 100);
+        child.ppid = 10;
+        let mut grandchild = process(30, "grandchild", 1000, 1.0, 10);
+        grandchild.ppid = 20;
+        let mut other = process(40, "other", 1000, 2.0, 10);
+        other.ppid = 1;
+        let mut app = app_with(vec![
+            process(1, "init", 0, 0.0, 100),
+            parent,
+            child,
+            grandchild,
+            other,
+        ]);
+
+        app.set_tree(true);
+        assert!(app.tree);
+        assert_eq!(app.tree_depth.get(&10), Some(&1));
+        assert_eq!(app.tree_depth.get(&20), Some(&2));
+        assert_eq!(app.tree_depth.get(&30), Some(&3));
+
+        let order: Vec<u32> = app
+            .filtered
+            .iter()
+            .map(|index| app.snapshot.processes[*index].pid)
+            .collect();
+        let position = |pid: u32| order.iter().position(|value| *value == pid).unwrap();
+        assert!(position(10) < position(20));
+        assert!(position(20) < position(30));
+        assert_eq!(order.len(), 5, "tryb drzewa nie może zgubić procesów");
+    }
+
+    #[test]
+    fn stopped_process_offers_resume() {
+        let mut process = process(20, "paused", 1000, 0.0, 100);
+        process.state = 'T';
+        let mut app = app_with(vec![process]);
+        app.uid = 1000;
+        app.open_context(20, Rect::from_xywh(10.0, 10.0, 1.0, 1.0));
+        let actions: Vec<ContextAction> = app
+            .context
+            .as_ref()
+            .expect("context")
+            .actions
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        assert!(actions.contains(&ContextAction::Resume));
+        assert!(!actions.contains(&ContextAction::Suspend));
     }
 
     #[test]

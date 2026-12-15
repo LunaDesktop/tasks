@@ -20,6 +20,8 @@ pub struct Prefs {
     pub only_mine: bool,
     /// Czy pokazywać wykresy CPU/RAM/procesu nad listą.
     pub show_charts: bool,
+    /// Czy pokazywać listę jako drzewo (wcięcia po PPID) zamiast płaskiej.
+    pub tree: bool,
 }
 
 impl Default for Prefs {
@@ -29,6 +31,7 @@ impl Default for Prefs {
             sort_asc: false,
             only_mine: false,
             show_charts: false,
+            tree: false,
         }
     }
 }
@@ -62,6 +65,7 @@ impl Prefs {
                 "order" => prefs.sort_asc = value.eq_ignore_ascii_case("asc"),
                 "scope" => prefs.only_mine = value.eq_ignore_ascii_case("mine"),
                 "charts" => prefs.show_charts = value.eq_ignore_ascii_case("on"),
+                "tree" => prefs.tree = value.eq_ignore_ascii_case("on"),
                 _ => {}
             }
         }
@@ -77,11 +81,12 @@ impl Prefs {
 
     fn save_to(&self, path: &Path) -> io::Result<()> {
         let text = format!(
-            "# luna-tasks\nsort={}\norder={}\nscope={}\ncharts={}\n",
+            "# luna-tasks\nsort={}\norder={}\nscope={}\ncharts={}\ntree={}\n",
             self.sort.name(),
             if self.sort_asc { "asc" } else { "desc" },
             if self.only_mine { "mine" } else { "all" },
             if self.show_charts { "on" } else { "off" },
+            if self.tree { "on" } else { "off" },
         );
         save_atomic(path, &text)
     }
@@ -94,18 +99,20 @@ mod tests {
     #[test]
     fn parses_known_values_and_ignores_unknown() {
         let prefs = Prefs::parse(
-            "# komentarz\nsort=memory\norder=asc\nscope=mine\ncharts=on\nnieznane=x\n",
+            "# komentarz\nsort=memory\norder=asc\nscope=mine\ncharts=on\ntree=on\nnieznane=x\n",
         );
         assert_eq!(prefs.sort, SortKey::Memory);
         assert!(prefs.sort_asc);
         assert!(prefs.only_mine);
         assert!(prefs.show_charts);
+        assert!(prefs.tree);
 
-        let prefs = Prefs::parse("sort=cokolwiek\nscope=all\ncharts=off\n");
+        let prefs = Prefs::parse("sort=cokolwiek\nscope=all\ncharts=off\ntree=off\n");
         assert_eq!(prefs.sort, SortKey::Cpu);
         assert!(!prefs.sort_asc);
         assert!(!prefs.only_mine);
         assert!(!prefs.show_charts);
+        assert!(!prefs.tree);
     }
 
     #[test]
@@ -125,6 +132,7 @@ mod tests {
             sort_asc: true,
             only_mine: true,
             show_charts: true,
+            tree: true,
         };
         prefs.save_to(&path).unwrap();
         assert_eq!(Prefs::load_from(&path).unwrap(), prefs);

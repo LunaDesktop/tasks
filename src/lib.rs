@@ -7,6 +7,7 @@
 pub mod app;
 pub mod prefs;
 pub mod procs;
+pub mod security;
 pub mod ui;
 
 use std::error::Error;
