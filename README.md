@@ -1,63 +1,63 @@
 # Luna Tasks (`luna-tasks`)
 
-Menedżer procesów i monitor systemu środowiska Luna na libLunie. Czyta wyłącznie
-`/proc` i `/etc/passwd` — bez GTK, bez sieci i bez przechowywania historii.
+Process manager and system monitor for the Luna environment, on libLuna. It reads only
+`/proc` and `/etc/passwd` — no GTK, no network and no history storage.
 
-![Lista procesów](../../docs/images/tasks-list.png)
+![Process list](../../docs/images/tasks-list.png)
 
-![Wykresy CPU, pamięci i procesu](../../docs/images/tasks-charts.png)
+![CPU, memory and process charts](../../docs/images/tasks-charts.png)
 
-![Wyszukiwanie](../../docs/images/tasks-search.png)
+![Search](../../docs/images/tasks-search.png)
 
-![Menu aplikacji](../../docs/images/tasks-menu.png)
+![Application menu](../../docs/images/tasks-menu.png)
 
-![Menu kontekstowe](../../docs/images/tasks-context.png)
+![Context menu](../../docs/images/tasks-context.png)
 
-![Potwierdzenie zakończenia](../../docs/images/tasks-confirm.png)
+![Termination confirmation](../../docs/images/tasks-confirm.png)
 
-![O menedżerze zadań](../../docs/images/tasks-about.png)
+![About task manager](../../docs/images/tasks-about.png)
 
-## Funkcje
+## Features
 
-- **Lista procesów** — PID, nazwa, CPU, pamięć, użytkownik; kliknięcie nagłówka
-  sortuje rosnąco/malejąco, a strzałka pokazuje aktualny kierunek.
-- **CPU i pamięć** — procent CPU liczony z dwóch próbek `/proc` (takty jiffies
-  między odświeżeniami), pamięć rezydentna z `VmRSS`, podsumowanie systemu
-  (CPU, RAM, średnie obciążenie) na dolnym pasku.
-- **Wyszukiwanie** — lupka w pasku tytułu (obok `—`/`□`/`×`) pokazuje pole
-  filtra; filtr działa po PID, nazwie, linii poleceń i użytkowniku, a wpisanie
-  tekstu bez fokusu od razu włącza wyszukiwanie. `Ctrl+F` pokazuje pole,
-  `Esc` je chowa i czyści filtr.
-- **Zakres** — kompaktowy przełącznik **Moje** w pasku tytułu (obok lupki),
-  pełna pozycja **Tylko moje procesy** także w menu. Dzięki temu nad listą nie
-  ma osobnego paska filtrów, a licznik procesów jest na dole.
-- **Wykresy** — opcja **Pokaż wykresy** (`Ctrl+G`) dodaje nad listą trzy
-  mini-wykresy: CPU systemu, pamięć i CPU zaznaczonego procesu, z historią
-  ostatnich 60 próbek (minuta). Wybór jest zapisywany w `tasks.conf`.
-- **Kolorowanie** — kropka stanu (działa/śpi/czeka/zombie), kolor CPU od 20%
-  i 50% oraz pamięci od 10% i 25% całego RAM-u; zombie i zatrzymane procesy
-  mają delikatne tło. Kolory są tylko wskazówką — nie zmieniają żadnych akcji.
-- **Menu kontekstowe** — PPM na procesie otwiera **Zakończ proces**, **Wymuś
-  zamknięcie**, **Kopiuj PID**, **Kopiuj wiersz poleceń**, **Odśwież** i
-  przełącznik zakresu. `Shift+F10` otwiera to samo menu z klawiatury.
-- **Szczegóły** — rodzic, użytkownik, CPU, pamięć, wątki, czas działania
-  i pełna linia poleceń; przy szerokim oknie panel jest widoczny cały czas.
-- **Zakończenie** — `SIGTERM` (**Zakończ proces**) lub `SIGKILL`
-  (**Wymuś zamknięcie**) po potwierdzeniu. PID 1 jest chroniony, a `EPERM`/
-  `ESRCH` dają czytelny komunikat zamiast cichego błędu.
-- **Klawiatura** — strzałki, `PageUp`/`PageDown`, `Home`/`End`,
-  `Enter`/`Delete` (zakończ), `Shift+Delete` (wymuś), `Shift+F10` (menu
-  kontekstowe), `Ctrl+F` (szukaj), `Ctrl+G` (wykresy), `Ctrl+R`/`F5`
-  (odśwież), `Ctrl+Q` (zamknij), `F1` (o aplikacji).
-- **Bezpieczeństwo** — `starttime` chroni przed wysłaniem sygnału do procesu po
-  recyklingu PID; bez fokusu okno nie odpytuje `/proc`.
-- **Prywatność** — zakładka obok listy procesów (`Ctrl+P`, też w menu) czyta
-  stan `luna-security`: aktywności mikrofonu/kamery/sieci, oczekujące prośby,
-  zapisane decyzje i ostatnie wpisy dziennika. Przyciski **Zezwól**/**Odmów**
-  dopisują decyzję do pliku `decision`, więc modal w powłoce i ta zakładka
-  korzystają z jednego źródła prawdy. Aplikacja nadal nie wymaga roota.
+- **Process list** — PID, name, CPU, memory, user; clicking a column header
+  sorts ascending/descending, and an arrow shows the current direction.
+- **CPU and memory** — CPU percentage computed from two `/proc` samples (jiffies ticks
+  between refreshes), resident memory from `VmRSS`, system summary
+  (CPU, RAM, load averages) in the bottom bar.
+- **Search** — a magnifier in the title bar (next to `—`/`□`/`×`) shows the filter
+  field; the filter works on PID, name, command line and user, and typing
+  text without focus immediately enables search. `Ctrl+F` shows the field,
+  `Esc` hides it and clears the filter.
+- **Scope** — a compact **Mine** toggle in the title bar (next to the magnifier),
+  plus the full **Only my processes** item in the menu. This means there is no
+  separate filter bar above the list, and the process count is at the bottom.
+- **Charts** — the **Show charts** option (`Ctrl+G`) adds three mini-charts above the list:
+  system CPU, memory and CPU of the selected process, with the history of the last
+  60 samples (one minute). The choice is saved in `tasks.conf`.
+- **Colouring** — a state dot (running/sleeping/waiting/zombie), CPU colour starting at 20%
+  and 50%, and memory colour at 10% and 25% of total RAM; zombie and stopped processes
+  have a subtle background. Colours are only a hint — they do not change any actions.
+- **Context menu** — right-click on a process opens **End process**, **Force
+  quit**, **Copy PID**, **Copy command line**, **Refresh** and
+  the scope toggle. `Shift+F10` opens the same menu from the keyboard.
+- **Details** — parent, user, CPU, memory, threads, uptime
+  and the full command line; with a wide window the panel is visible all the time.
+- **Termination** — `SIGTERM` (**End process**) or `SIGKILL`
+  (**Force quit**) after confirmation. PID 1 is protected, and `EPERM`/
+  `ESRCH` give a readable message instead of a silent failure.
+- **Keyboard** — arrows, `PageUp`/`PageDown`, `Home`/`End`,
+  `Enter`/`Delete` (end), `Shift+Delete` (force), `Shift+F10` (context
+  menu), `Ctrl+F` (search), `Ctrl+G` (charts), `Ctrl+R`/`F5`
+  (refresh), `Ctrl+Q` (close), `F1` (about).
+- **Safety** — `starttime` guards against sending a signal to a process after
+  PID reuse; when the window is not focused it does not query `/proc`.
+- **Privacy** — a tab next to the process list (`Ctrl+P`, also in the menu) reads
+  the `luna-security` state: microphone/camera/network activity, pending requests,
+  saved decisions and recent log entries. The **Allow**/**Deny** buttons
+  append the decision to the `decision` file, so the shell modal and this tab
+  share a single source of truth. The application still requires no root.
 
-## Uruchamianie
+## Running
 
 ```sh
 cargo run --release --locked
@@ -65,13 +65,13 @@ cargo test --lib
 cargo run --bin preview
 ```
 
-Wymaga kompozytora Selene. libLunę `cargo` pobiera z repozytorium
+Requires the Selene compositor. `cargo` fetches libLuna from the repository
 https://github.com/LunaDesktop/libLuna.
 
-Podglądy (`--bin preview`) zapisują `docs/images/tasks-*.png` i używają
-sztucznych procesów wyłącznie po to, by zrzuty były deterministyczne.
+Previews (`--bin preview`) save `docs/images/tasks-*.png` and use
+artificial processes only so that the screenshots are deterministic.
 
-## Ustawienia
+## Settings
 
 `~/.config/luna/tasks.conf`:
 
@@ -82,6 +82,6 @@ scope=all     # all | mine
 charts=off    # on | off
 ```
 
-Plik zawiera wyłącznie ustawienia widoku — żadnych nazw procesów ani poleceń.
+The file contains only view settings — no process names or commands.
 
-Szczegóły i prywatność: [`docs/tasks.md`](../../docs/tasks.md).
+Details and privacy: [`docs/tasks.md`](../../docs/tasks.md).
