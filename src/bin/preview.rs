@@ -3,14 +3,16 @@
 //! Uruchom: `cargo run --bin preview`
 //! → `docs/images/tasks-{list,search,confirm,menu,about}.png`.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use libluna_core::{Rect, Size, Theme};
-use libluna_i18n::{set_locale, Locale};
+use libluna_i18n::LunaI18n;
 use libluna_render::gpu::GpuRenderer;
-use libluna_render::{Renderer, Scene, SoftwareRenderer, TextEngine};
+use libluna_render::{Renderer, Scene, SoftwareRenderer, TextEngine, TextLayout};
 use luna_tasks::app::{App, Confirm};
 use luna_tasks::prefs::Prefs;
 use luna_tasks::procs::{Process, Snapshot, SystemInfo};
@@ -22,38 +24,39 @@ const SIZE: Size = Size {
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    set_locale(Locale::new("pl"));
+    let i18n = Rc::new(RefCell::new(luna_tasks::i18n::new("pl")));
 
     let text = TextEngine::system();
     let dark = Theme::dark();
     let light = Theme::light();
 
-    let mut list = demo_app();
+    let mut list = demo_app(&i18n);
     list.selected = Some(4210);
     save(&mut list, &dark, &text, "tasks-list.png")?;
 
-    let mut search = demo_app();
+    let mut search = demo_app(&i18n);
     search.activate_search();
     search.search.set_text("web");
     search.recompute();
     search.selected = Some(4312);
     save(&mut search, &light, &text, "tasks-search.png")?;
 
-    let mut charts = demo_app();
+    let mut charts = demo_app(&i18n);
     charts.show_charts = true;
     charts.selected = Some(4210);
     seed_charts(&mut charts);
     save(&mut charts, &dark, &text, "tasks-charts.png")?;
 
-    let mut menu = demo_app();
-    menu.open_menu(ui::menu_anchor(SIZE, &dark, &text));
+    let mut menu = demo_app(&i18n);
+    let anchor = ui::menu_anchor(&menu, SIZE, &dark, &text);
+    menu.open_menu(anchor);
     save(&mut menu, &dark, &text, "tasks-menu.png")?;
 
-    let mut context = demo_app();
+    let mut context = demo_app(&i18n);
     context.open_context(4210, Rect::from_xywh(300.0, 170.0, 1.0, 1.0));
     save(&mut context, &dark, &text, "tasks-context.png")?;
 
-    let mut confirm = demo_app();
+    let mut confirm = demo_app(&i18n);
     confirm.selected = Some(4210);
     confirm.confirm = Some(Confirm {
         pid: 4210,
@@ -63,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     save(&mut confirm, &dark, &text, "tasks-confirm.png")?;
 
-    let mut about = demo_app();
+    let mut about = demo_app(&i18n);
     about.show_about();
     save(&mut about, &light, &text, "tasks-about.png")?;
 
@@ -95,7 +98,7 @@ fn process(
     }
 }
 
-fn demo_app() -> App {
+fn demo_app(i18n: &Rc<RefCell<LunaI18n>>) -> App {
     let processes = vec![
         process(4210, "firefox", "patryk", 1000, 12.4, 3_600_000, 48),
         process(4312, "Web Content", "patryk", 1000, 6.8, 512_000, 22),
@@ -121,7 +124,7 @@ fn demo_app() -> App {
         per_core: vec![18.0, 44.0, 6.0, 72.0, 31.0, 9.0, 55.0, 23.0],
         ..Snapshot::default()
     };
-    let mut app = App::with_snapshot(snapshot, Prefs::default());
+    let mut app = App::with_i18n(snapshot, Prefs::default(), Rc::clone(i18n));
     // Długa ścieżka jak w realnym edytorze — podgląd pokazuje łamanie i clip.
     if let Some(firefox) = app
         .snapshot
@@ -166,7 +169,12 @@ fn seed_charts(app: &mut App) {
     app.charts.pid = Some(4210);
 }
 
-fn save(app: &mut App, theme: &Theme, text: &TextEngine, name: &str) -> Result<(), Box<dyn Error>> {
+fn save(
+    app: &mut App,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    name: &str,
+) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::new();
     ui::paint(app, &mut scene, SIZE, theme, text);
 

@@ -16,3 +16,5 @@ use std::error::Error;
 pub fn run_tasks() -> Result<(), Box<dyn Error>> {
     app::run()
 }
+
+pub mod i18n;

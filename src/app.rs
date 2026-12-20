@@ -4,13 +4,15 @@
 //! trafiają w prostokąty zebrane w [`App::hits`]. Dzięki temu obsługa zdarzeń nie
 //! powtarza całego układu, a podglądy headless mogą narysować dowolny stan.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use libluna_core::{Point, Rect, ThemeSettings};
-use libluna_i18n::{load_catalogs_from_dirs, preferred_locale, set_locale, tr, tr_args};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_widgets::{
     AlertDialog, Menu, MenuEntry, ScrollArea, SearchEntry, Toast, WindowControl,
@@ -333,6 +335,8 @@ pub struct Update {
 
 /// Stan aplikacji.
 pub struct App {
+    /// Instancja tłumaczeń należąca do aplikacji (nie do biblioteki).
+    i18n: Rc<RefCell<LunaI18n>>,
     pub snapshot: Snapshot,
     /// Czy odświeżać z prawdziwego `/proc` (podglądy i testy mają to wyłączone).
     pub live: bool,
@@ -404,12 +408,23 @@ impl App {
 
     /// Aplikacja z gotową migawką (podglądy headless, testy).
     pub fn with_snapshot(snapshot: Snapshot, prefs: Prefs) -> Self {
+        Self::with_i18n(
+            snapshot,
+            prefs,
+            Rc::new(RefCell::new(crate::i18n::new("en"))),
+        )
+    }
+
+    /// Aplikacja z własną instancją i18n — to aplikacja decyduje o języku.
+    pub fn with_i18n(snapshot: Snapshot, prefs: Prefs, i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let search_placeholder = i18n.borrow().tr("Search processes…").to_owned();
         let mut app = Self {
+            i18n,
             snapshot,
             live: false,
             persist_prefs: false,
             uid: procs::current_uid(),
-            search: SearchEntry::new(tr("Search processes…")),
+            search: SearchEntry::new(search_placeholder),
             search_active: false,
             show_charts: prefs.show_charts,
             charts: Charts::default(),
@@ -452,7 +467,12 @@ impl App {
 
     /// Aplikacja produkcyjna: czyta `/proc` i zapisuje preferencje.
     pub fn launch() -> Self {
-        let mut app = Self::with_snapshot(Snapshot::read(None), Prefs::load());
+        Self::launch_with_i18n(Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    /// Aplikacja produkcyjna z instancją i18n przekazaną przez aplikację.
+    pub fn launch_with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let mut app = Self::with_i18n(Snapshot::read(None), Prefs::load(), i18n);
         app.live = true;
         app.persist_prefs = true;
         app
@@ -463,7 +483,17 @@ impl App {
     }
 
     pub fn window_title(&self) -> String {
-        tr("Task Manager")
+        self.tr("Task Manager")
+    }
+
+    /// Tłumaczy klucz w instancji i18n tej aplikacji.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Tłumaczy klucz z podstawieniem `{argumentów}`.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
     }
 
     /// Przelicza filtr i kolejność po zmianie danych albo ustawień listy.
@@ -582,18 +612,26 @@ impl App {
         }
         if !self.live {
             self.security.prompts.remove(index);
-            self.show_toast(if allow { tr("Allowed") } else { tr("Blocked") });
+            self.show_toast(if allow {
+                self.tr("Allowed")
+            } else {
+                self.tr("Blocked")
+            });
             return;
         }
         let id = self.security.prompts[index].id.clone();
         match security::decide(&id, allow) {
             Ok(()) => {
                 self.security.prompts.remove(index);
-                self.show_toast(if allow { tr("Allowed") } else { tr("Blocked") });
+                self.show_toast(if allow {
+                    self.tr("Allowed")
+                } else {
+                    self.tr("Blocked")
+                });
                 self.refresh_security();
             }
             Err(err) => {
-                self.show_toast(format!("{}: {err}", tr("Could not send the decision")));
+                self.show_toast(format!("{}: {err}", self.tr("Could not send the decision")));
             }
         }
     }
@@ -720,20 +758,20 @@ impl App {
         let can_signal = process.uid == self.uid || self.uid == 0;
         let can_kill = can_signal && pid > 1;
         let scope = if self.only_mine {
-            tr("Show all processes")
+            self.tr("Show all processes")
         } else {
-            tr("Only my processes")
+            self.tr("Only my processes")
         };
 
-        let end = MenuEntry::action(tr("End process"));
-        let force = MenuEntry::action(tr("Force kill"));
+        let end = MenuEntry::action(self.tr("End process"));
+        let force = MenuEntry::action(self.tr("Force kill"));
         let stopped = matches!(process.state, 'T' | 't');
         let suspend = if stopped {
-            MenuEntry::action(tr("Resume process"))
+            MenuEntry::action(self.tr("Resume process"))
         } else {
-            MenuEntry::action(tr("Suspend process"))
+            MenuEntry::action(self.tr("Suspend process"))
         };
-        let copy_command = MenuEntry::action(tr("Copy command line"));
+        let copy_command = MenuEntry::action(self.tr("Copy command line"));
         let entries = vec![
             MenuEntry::section(format!("{name} · PID {pid}")),
             if can_signal { end } else { end.disabled() },
@@ -745,7 +783,7 @@ impl App {
                 suspend.disabled()
             },
             MenuEntry::separator(),
-            MenuEntry::action(tr("Copy PID")),
+            MenuEntry::action(self.tr("Copy PID")),
             if has_command {
                 copy_command
             } else {
@@ -753,9 +791,9 @@ impl App {
             },
             MenuEntry::separator(),
             // Rozbicie na wątki i I/O — „co w tym procesie zjada zasoby”.
-            MenuEntry::action(tr("Process details")),
+            MenuEntry::action(self.tr("Process details")),
             MenuEntry::separator(),
-            MenuEntry::action(tr("Refresh")).shortcut("Ctrl+R"),
+            MenuEntry::action(self.tr("Refresh")).shortcut("Ctrl+R"),
             MenuEntry::action(scope),
         ];
 
@@ -842,23 +880,23 @@ impl App {
             ContextAction::Suspend => {
                 if let Some(pid) = pid {
                     match procs::send_signal(pid, libc::SIGSTOP) {
-                        Ok(()) => self.show_toast(tr("Process suspended")),
-                        Err(err) => self.show_toast(format!("{}: {err}", tr("Failed"))),
+                        Ok(()) => self.show_toast(self.tr("Process suspended")),
+                        Err(err) => self.show_toast(format!("{}: {err}", self.tr("Failed"))),
                     }
                 }
             }
             ContextAction::Resume => {
                 if let Some(pid) = pid {
                     match procs::send_signal(pid, libc::SIGCONT) {
-                        Ok(()) => self.show_toast(tr("Process resumed")),
-                        Err(err) => self.show_toast(format!("{}: {err}", tr("Failed"))),
+                        Ok(()) => self.show_toast(self.tr("Process resumed")),
+                        Err(err) => self.show_toast(format!("{}: {err}", self.tr("Failed"))),
                     }
                 }
             }
             ContextAction::CopyPid => {
                 if let Some(pid) = pid {
                     self.clipboard_text = Some(pid.to_string());
-                    self.show_toast(tr("PID copied"));
+                    self.show_toast(self.tr("PID copied"));
                 }
             }
             ContextAction::CopyCommand => {
@@ -873,12 +911,12 @@ impl App {
                     .filter(|command| !command.trim().is_empty());
                 if let Some(command) = command {
                     self.clipboard_text = Some(command);
-                    self.show_toast(tr("Command line copied"));
+                    self.show_toast(self.tr("Command line copied"));
                 }
             }
             ContextAction::Refresh => {
                 self.refresh();
-                self.show_toast(tr("Process list refreshed"));
+                self.show_toast(self.tr("Process list refreshed"));
             }
             ContextAction::Details => {
                 if let Some(pid) = pid {
@@ -892,15 +930,15 @@ impl App {
     /// Otwiera potwierdzenie zakończenia zaznaczonego procesu.
     pub fn ask_end(&mut self, force: bool) {
         let Some(process) = self.selected_process() else {
-            self.show_toast(tr("Select a process first"));
+            self.show_toast(self.tr("Select a process first"));
             return;
         };
         if process.pid <= 1 {
-            self.show_toast(tr("PID 1 cannot be ended"));
+            self.show_toast(self.tr("PID 1 cannot be ended"));
             return;
         }
         if process.uid != self.uid && self.uid != 0 {
-            self.show_toast(tr("Not permitted for this process"));
+            self.show_toast(self.tr("Not permitted for this process"));
             return;
         }
         self.confirm = Some(Confirm {
@@ -921,7 +959,7 @@ impl App {
             process.pid == confirm.pid && process.start_jiffies == confirm.start_jiffies
         });
         if !still_same {
-            self.show_toast(tr("Process already ended"));
+            self.show_toast(self.tr("Process already ended"));
             self.next_refresh = Instant::now();
             return;
         }
@@ -932,17 +970,17 @@ impl App {
         };
         match procs::send_signal(confirm.pid, signal) {
             Ok(()) => self.show_toast(if confirm.force {
-                tr_args("Sent kill signal to {name}", &[("name", &confirm.name)])
+                self.tr_args("Sent kill signal to {name}", &[("name", &confirm.name)])
             } else {
-                tr_args("Sent end signal to {name}", &[("name", &confirm.name)])
+                self.tr_args("Sent end signal to {name}", &[("name", &confirm.name)])
             }),
             Err(error) => {
                 let message = if error.kind() == std::io::ErrorKind::PermissionDenied {
-                    tr("Not permitted for this process")
+                    self.tr("Not permitted for this process")
                 } else if error.raw_os_error() == Some(libc::ESRCH) {
-                    tr("Process already ended")
+                    self.tr("Process already ended")
                 } else {
-                    tr("Could not signal the process")
+                    self.tr("Could not signal the process")
                 };
                 self.show_toast(message);
             }
@@ -1044,36 +1082,36 @@ impl App {
     pub fn open_menu(&mut self, anchor: Rect) {
         self.context = None;
         let scope = if self.only_mine {
-            tr("Show all processes")
+            self.tr("Show all processes")
         } else {
-            tr("Only my processes")
+            self.tr("Only my processes")
         };
         let entries = vec![
-            MenuEntry::action(tr("Refresh")).shortcut("Ctrl+R / F5"),
+            MenuEntry::action(self.tr("Refresh")).shortcut("Ctrl+R / F5"),
             MenuEntry::action(if self.show_charts {
-                tr("Hide charts")
+                self.tr("Hide charts")
             } else {
-                tr("Show charts")
+                self.tr("Show charts")
             })
             .shortcut("Ctrl+G"),
             MenuEntry::action(if self.tree {
-                tr("Flat process list")
+                self.tr("Flat process list")
             } else {
-                tr("Process tree")
+                self.tr("Process tree")
             })
             .shortcut("Ctrl+T"),
             MenuEntry::action(if self.tab == Tab::Privacy {
-                tr("Show processes")
+                self.tr("Show processes")
             } else {
-                tr("Privacy")
+                self.tr("Privacy")
             })
             .shortcut("Ctrl+P"),
             MenuEntry::separator(),
             MenuEntry::action(scope),
             MenuEntry::separator(),
-            MenuEntry::action(tr("About Task Manager")).shortcut("F1"),
+            MenuEntry::action(self.tr("About Task Manager")).shortcut("F1"),
             MenuEntry::separator(),
-            MenuEntry::action(tr("Quit")).shortcut("Ctrl+Q"),
+            MenuEntry::action(self.tr("Quit")).shortcut("Ctrl+Q"),
         ];
         self.menu = Some(MenuState {
             menu: Menu::new(entries),
@@ -1102,7 +1140,7 @@ impl App {
         match action {
             Some(MenuAction::Refresh) => {
                 self.refresh();
-                self.show_toast(tr("Process list refreshed"));
+                self.show_toast(self.tr("Process list refreshed"));
             }
             Some(MenuAction::ToggleCharts) => self.toggle_charts(),
             Some(MenuAction::ToggleTree) => self.toggle_tree(),
@@ -1120,13 +1158,13 @@ impl App {
         let body = format!(
             "Luna Tasks {}\n{}\n\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
             env!("CARGO_PKG_VERSION"),
-            tr("Process and system monitor for the Luna desktop."),
-            tr("Everything is read locally from /proc. No network access and no data leaves this computer."),
+            self.tr("Process and system monitor for the Luna desktop."),
+            self.tr("Everything is read locally from /proc. No network access and no data leaves this computer."),
         );
         self.about = Some(
-            AlertDialog::new(tr("About Task Manager"), body)
+            AlertDialog::new(self.tr("About Task Manager"), body)
                 .width(520.0)
-                .button(tr("Done")),
+                .button(self.tr("Done")),
         );
     }
 }
@@ -1231,14 +1269,16 @@ fn compare(left: &Process, right: &Process, key: SortKey) -> Ordering {
 
 /// Uruchamia aplikację.
 pub fn run() -> Result<(), Box<dyn Error>> {
-    set_locale(preferred_locale());
-    load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = i18n.borrow().tr("Task Manager").to_owned();
+    let poll_i18n = Rc::clone(&i18n);
 
-    let mut app = App::launch();
+    let mut app = App::launch_with_i18n(i18n);
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::appearance::system_dark();
     let (width, height) = app.preferred_size();
-    let config = AppConfig::new(tr("Task Manager"))
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Tasks")
         .initial_size(width, height)
         .settings(settings)
@@ -1296,7 +1336,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use crate::procs::SystemInfo;
-    use libluna_i18n::Locale;
 
     fn process(pid: u32, name: &str, uid: u32, cpu: f32, rss: u64) -> Process {
         Process {
@@ -1661,10 +1700,10 @@ mod tests {
 
     #[test]
     fn polish_builtin_translations_load() {
-        set_locale(Locale::new("pl"));
-        assert_eq!(tr("User"), "Użytkownik");
-        assert_eq!(tr("Command line"), "Wiersz poleceń");
-        assert_eq!(tr("Process"), "Proces");
+        let i18n = crate::i18n::new("pl");
+        assert_eq!(i18n.tr("User"), "Użytkownik");
+        assert_eq!(i18n.tr("Command line"), "Wiersz poleceń");
+        assert_eq!(i18n.tr("Process"), "Proces");
     }
 
     #[test]

@@ -5,8 +5,7 @@ use libluna_core::{
     ButtonState, Color, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
     WindowEvent,
 };
-use libluna_i18n::{tr, tr_args};
-use libluna_render::{Scene, TextEngine};
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     paint_icon, AlertDialog, Button, ButtonVariant, ControlsSide, HeaderBar, IconName, MenuButton,
     PaintCtx, ScrollDrag, Switch, TitleAlign, WindowControl,
@@ -78,9 +77,10 @@ struct Chrome {
 }
 
 fn chrome(
+    app: &App,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     search_active: bool,
     show_charts: bool,
 ) -> Chrome {
@@ -104,7 +104,7 @@ fn chrome(
     let cap = theme.typography.caption.size;
     let switch_w = theme.metrics.switch.width;
     let switch_h = theme.metrics.switch.height;
-    let label = tr("Mine");
+    let label = app.tr("Mine");
     let label_w = text.measure(&label, cap, weight::NORMAL).width;
     // W bardzo wąskim oknie zostaje sam switch — podpis ustępuje miejsca lupce.
     let scope_label = available.width() >= 480.0;
@@ -215,8 +215,8 @@ fn chrome(
 }
 
 /// Prostokąt przycisku menu — używany też przez podglądy headless.
-pub fn menu_anchor(size: Size, theme: &Theme, text: &TextEngine) -> Rect {
-    chrome(size, theme, text, false, false).menu
+pub fn menu_anchor(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    chrome(app, size, theme, text, false, false).menu
 }
 
 fn paint_card(ctx: &mut PaintCtx, rect: Rect) {
@@ -236,10 +236,11 @@ fn is_hovered(app: &App, rect: Rect) -> bool {
 }
 
 /// Rysuje całą klatkę i zbiera regiony kliknięć.
-pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     app.hits.clear();
 
     let layout = chrome(
+        app,
         size,
         theme,
         text,
@@ -258,7 +259,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         .controls(ControlsSide::Right);
     if !app.search_active && size.width >= 560.0 {
         // Pole wyszukiwania zajmuje miejsce tytułu, jak w aplikacjach GTK.
-        header_bar = header_bar.title(tr("Task Manager"));
+        header_bar = header_bar.title(app.tr("Task Manager"));
     }
     header_bar.paint(&mut ctx, layout.header, app.controls_hover);
 
@@ -303,7 +304,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     }
     if let Some(confirm) = &app.confirm {
         app.hits.clear();
-        confirm_dialog(confirm).paint(&mut ctx, size);
+        confirm_dialog(app, confirm).paint(&mut ctx, size);
     }
     if let Some(about) = &app.about {
         app.hits.clear();
@@ -339,14 +340,14 @@ fn paint_search_button(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     );
 }
 
-fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &TextEngine) -> Rect {
+fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
     let width = state.menu.width(text, theme);
     state
         .menu
         .place(state.anchor, width, Rect::from_size(size), theme)
 }
 
-fn context_panel(state: &ContextState, size: Size, theme: &Theme, text: &TextEngine) -> Rect {
+fn context_panel(state: &ContextState, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
     let width = state.menu.width(text, theme);
     state
         .menu
@@ -363,7 +364,7 @@ fn paint_scope(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
         ctx.label_right(
             layout.scope_switch.x() - 6.0,
             layout.scope.center().y,
-            &tr("Mine"),
+            &app.tr("Mine"),
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -391,7 +392,7 @@ fn paint_tabs(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
         ctx.label_center(
             rect.center().x,
             rect.center().y,
-            &tr(tab.title_key()),
+            &app.tr(tab.title_key()),
             theme.typography.body.size,
             if active {
                 weight::MEDIUM
@@ -433,11 +434,11 @@ impl PrivBlock {
     }
 }
 
-fn capability_label(key: &str) -> String {
+fn capability_label(app: &App, key: &str) -> String {
     match key {
-        "mic" => tr("Microphone"),
-        "camera" => tr("Camera"),
-        "network" => tr("Network"),
+        "mic" => app.tr("Microphone"),
+        "camera" => app.tr("Camera"),
+        "network" => app.tr("Network"),
         other => other.to_owned(),
     }
 }
@@ -447,45 +448,49 @@ fn privacy_blocks(app: &App) -> Vec<PrivBlock> {
     let mut blocks = Vec::new();
     blocks.push(PrivBlock::Heading(format!(
         "{}: {}",
-        tr("Privacy monitor"),
-        if data.enabled { tr("On") } else { tr("Off") }
+        app.tr("Privacy monitor"),
+        if data.enabled {
+            app.tr("On")
+        } else {
+            app.tr("Off")
+        }
     )));
     blocks.push(PrivBlock::Info {
         title: if data.enabled {
-            tr("Monitoring and enforcement are active")
+            app.tr("Monitoring and enforcement are active")
         } else {
-            tr("Off — nothing is monitored or blocked")
+            app.tr("Off — nothing is monitored or blocked")
         },
-        detail: tr("Data comes from luna-security; decisions are saved for this user"),
+        detail: app.tr("Data comes from luna-security; decisions are saved for this user"),
     });
     if !data.prompts.is_empty() {
-        blocks.push(PrivBlock::Heading(tr("Pending requests")));
+        blocks.push(PrivBlock::Heading(app.tr("Pending requests")));
         for index in 0..data.prompts.len() {
             blocks.push(PrivBlock::Prompt(index));
         }
     }
     if !data.activities.is_empty() {
-        blocks.push(PrivBlock::Heading(tr("Active permissions")));
+        blocks.push(PrivBlock::Heading(app.tr("Active permissions")));
         for index in 0..data.activities.len() {
             blocks.push(PrivBlock::Activity(index));
         }
     }
     if !data.decisions.is_empty() {
-        blocks.push(PrivBlock::Heading(tr("Saved decisions")));
+        blocks.push(PrivBlock::Heading(app.tr("Saved decisions")));
         for index in 0..data.decisions.len() {
             blocks.push(PrivBlock::Decision(index));
         }
     }
     if !data.log.is_empty() {
-        blocks.push(PrivBlock::Heading(tr("Activity log")));
+        blocks.push(PrivBlock::Heading(app.tr("Activity log")));
         for line in &data.log {
             blocks.push(PrivBlock::Log(line.clone()));
         }
     }
     if data.is_empty() {
         blocks.push(PrivBlock::Empty {
-            title: tr("No activity"),
-            detail: tr("Nothing is using the microphone, camera or network right now"),
+            title: app.tr("No activity"),
+            detail: app.tr("Nothing is using the microphone, camera or network right now"),
         });
     }
     blocks
@@ -573,7 +578,7 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
                 weight::MEDIUM,
                 theme.colors.text,
             );
-            let mut detail = capability_label(&prompt.cap);
+            let mut detail = capability_label(app, &prompt.cap);
             if let Some(remote) = &prompt.remote {
                 detail.push_str(" · ");
                 detail.push_str(remote);
@@ -596,10 +601,10 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
             );
             let block_rect =
                 Rect::from_xywh(allow_rect.x() - 8.0 - btn_w, allow_rect.y(), btn_w, btn_h);
-            let mut allow = Button::new(tr("Allow")).variant(ButtonVariant::Suggested);
+            let mut allow = Button::new(app.tr("Allow")).variant(ButtonVariant::Suggested);
             allow.set_hovered(is_hovered(app, allow_rect));
             allow.paint(ctx, allow_rect);
-            let mut block = Button::new(tr("Block"));
+            let mut block = Button::new(app.tr("Block"));
             block.set_hovered(is_hovered(app, block_rect));
             block.paint(ctx, block_rect);
             hit(
@@ -629,9 +634,9 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
                 activity.name.clone()
             };
             let status = match activity.status {
-                Status::Allowed => tr("Allowed"),
-                Status::Ask => tr("Asking"),
-                Status::Denied => tr("Blocked"),
+                Status::Allowed => app.tr("Allowed"),
+                Status::Ask => app.tr("Asking"),
+                Status::Denied => app.tr("Blocked"),
             };
             ctx.label_left(
                 rect.x(),
@@ -652,7 +657,7 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
             let mut detail: Vec<String> = activity
                 .caps
                 .iter()
-                .map(|cap| capability_label(cap))
+                .map(|cap| capability_label(app, cap))
                 .collect();
             if let Some(remote) = &activity.remote {
                 detail.push(remote.clone());
@@ -671,14 +676,14 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
                 return;
             };
             let verb = if decision.allow {
-                tr("Allowed")
+                app.tr("Allowed")
             } else {
-                tr("Blocked")
+                app.tr("Blocked")
             };
             let caps: Vec<String> = decision
                 .caps
                 .iter()
-                .map(|cap| capability_label(cap))
+                .map(|cap| capability_label(app, cap))
                 .collect();
             ctx.label_left(
                 rect.x(),
@@ -763,7 +768,7 @@ fn paint_charts(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     paint_chart_card(
         ctx,
         card(slot),
-        &tr("CPU"),
+        &app.tr("CPU"),
         &format_cpu(app.snapshot.system.cpu_percent),
         &app.charts.system_cpu,
         &app.charts.per_core,
@@ -771,13 +776,13 @@ fn paint_charts(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     );
     slot += 1;
     if show_cores {
-        paint_cores_card(ctx, card(slot), per_core);
+        paint_cores_card(app, ctx, card(slot), per_core);
         slot += 1;
     }
     paint_chart_card(
         ctx,
         card(slot),
-        &tr("Memory"),
+        &app.tr("Memory"),
         &memory,
         &app.charts.system_memory,
         &[],
@@ -787,7 +792,7 @@ fn paint_charts(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     paint_chart_card(
         ctx,
         card(slot),
-        &tr("Process"),
+        &app.tr("Process"),
         &process,
         &app.charts.selected_cpu,
         &[],
@@ -796,7 +801,7 @@ fn paint_charts(app: &App, ctx: &mut PaintCtx, rect: Rect) {
 }
 
 /// Karta „CPU cores”: każdy rdzeń ma własny kolor i pasek zajętości.
-fn paint_cores_card(ctx: &mut PaintCtx, card: Rect, cores: &[f32]) {
+fn paint_cores_card(app: &App, ctx: &mut PaintCtx, card: Rect, cores: &[f32]) {
     let theme = *ctx.theme;
     paint_card(ctx, card);
     let pad = 12.0;
@@ -811,7 +816,7 @@ fn paint_cores_card(ctx: &mut PaintCtx, card: Rect, cores: &[f32]) {
     ctx.label_left_fit(
         inner.x(),
         inner.y() + 8.0,
-        &tr("CPU cores"),
+        &app.tr("CPU cores"),
         cap,
         weight::MEDIUM,
         theme.colors.dim_text,
@@ -1071,7 +1076,7 @@ fn columns(area: Rect) -> Columns {
 }
 
 fn heading_label(app: &App, key: SortKey) -> String {
-    let label = tr(key.title_key());
+    let label = app.tr(key.title_key());
     if app.sort == key {
         format!("{label} {}", if app.sort_asc { "↑" } else { "↓" })
     } else {
@@ -1223,9 +1228,9 @@ fn paint_list(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
 
     if count == 0 {
         let message = if app.snapshot.processes.is_empty() {
-            tr("No processes")
+            app.tr("No processes")
         } else {
-            tr("No processes match the filter")
+            app.tr("No processes match the filter")
         };
         ctx.label_center(
             layout.list_body.center().x,
@@ -1408,7 +1413,7 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
         ctx.label_center(
             inner.center().x,
             inner.center().y,
-            &tr("Select a process first"),
+            &app.tr("Select a process first"),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -1455,7 +1460,11 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     ctx.label_left(
         inner.x(),
         inner.y() + heading_h + 10.0,
-        &format!("{} · PID {}", tr(procs::state_key(info.state)), info.pid),
+        &format!(
+            "{} · PID {}",
+            app.tr(procs::state_key(info.state)),
+            info.pid
+        ),
         cap,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -1474,12 +1483,12 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
         format_age(age)
     };
     let rows = [
-        (tr("Parent"), info.ppid.to_string()),
-        (tr("User"), info.user.clone()),
-        (tr("CPU"), format_cpu(info.cpu_percent)),
-        (tr("Memory"), format_memory(info.rss_kib)),
-        (tr("Threads"), info.threads.to_string()),
-        (tr("Uptime"), age),
+        (app.tr("Parent"), info.ppid.to_string()),
+        (app.tr("User"), info.user.clone()),
+        (app.tr("CPU"), format_cpu(info.cpu_percent)),
+        (app.tr("Memory"), format_memory(info.rss_kib)),
+        (app.tr("Threads"), info.threads.to_string()),
+        (app.tr("Uptime"), age),
     ];
     let label_w = rows
         .iter()
@@ -1518,7 +1527,7 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
         ctx.label_left(
             inner.x(),
             y,
-            &tr("Command line"),
+            &app.tr("Command line"),
             cap,
             weight::MEDIUM,
             theme.colors.dim_text,
@@ -1542,12 +1551,12 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     let end_rect = Rect::from_xywh(inner.x(), buttons_top, inner.width(), button_h);
     let force_rect = Rect::from_xywh(inner.x(), end_rect.bottom() + gap, inner.width(), button_h);
 
-    let mut end = Button::new(tr("End process")).enabled(can_kill);
+    let mut end = Button::new(app.tr("End process")).enabled(can_kill);
     end.set_hovered(can_kill && is_hovered(app, end_rect));
     end.paint(ctx, end_rect);
     hit(app, Action::EndSelected, end_rect);
 
-    let mut force = Button::new(tr("Force kill"))
+    let mut force = Button::new(app.tr("Force kill"))
         .variant(ButtonVariant::Destructive)
         .enabled(can_kill);
     force.set_hovered(can_kill && is_hovered(app, force_rect));
@@ -1579,14 +1588,18 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, rect: Rect) {
         let parts = [
             format!(
                 "{}: {}",
-                tr("Privacy monitor"),
-                if data.enabled { tr("On") } else { tr("Off") }
+                app.tr("Privacy monitor"),
+                if data.enabled {
+                    app.tr("On")
+                } else {
+                    app.tr("Off")
+                }
             ),
-            tr_args(
+            app.tr_args(
                 "{count} active",
                 &[("count", &data.activities.len().to_string())],
             ),
-            tr_args(
+            app.tr_args(
                 "{count} pending",
                 &[("count", &data.prompts.len().to_string())],
             ),
@@ -1605,23 +1618,20 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     let shown = app.filtered.len();
     let mut parts = Vec::new();
     if shown == total {
-        parts.push(tr_args(
-            "{count} processes",
-            &[("count", &total.to_string())],
-        ));
+        parts.push(app.tr_args("{count} processes", &[("count", &total.to_string())]));
     } else {
-        parts.push(tr_args(
+        parts.push(app.tr_args(
             "{shown} of {total} processes",
             &[("shown", &shown.to_string()), ("total", &total.to_string())],
         ));
     }
-    parts.push(tr_args(
+    parts.push(app.tr_args(
         "CPU {percent}",
         &[("percent", &format_cpu(app.snapshot.system.cpu_percent))],
     ));
     let system = app.snapshot.system;
     if system.memory_total_kib > 0 {
-        parts.push(tr_args(
+        parts.push(app.tr_args(
             "Memory {used} of {total}",
             &[
                 ("used", &format_memory(system.memory_used_kib())),
@@ -1629,7 +1639,7 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, rect: Rect) {
             ],
         ));
     }
-    parts.push(tr_args(
+    parts.push(app.tr_args(
         "Load average {load}",
         &[("load", &format!("{:.2}", system.load[0]))],
     ));
@@ -1643,30 +1653,30 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     );
 }
 
-fn confirm_dialog(confirm: &Confirm) -> AlertDialog {
+fn confirm_dialog(app: &App, confirm: &Confirm) -> AlertDialog {
     let pid = confirm.pid.to_string();
     let (title, body, action) = if confirm.force {
         (
-            tr("Force kill"),
-            tr_args(
+            app.tr("Force kill"),
+            app.tr_args(
                 "Force-kill \"{name}\" (PID {pid})? Unsaved work may be lost.",
                 &[("name", &confirm.name), ("pid", &pid)],
             ),
-            tr("Force kill"),
+            app.tr("Force kill"),
         )
     } else {
         (
-            tr("End process"),
-            tr_args(
+            app.tr("End process"),
+            app.tr_args(
                 "End \"{name}\" (PID {pid})? Unsaved work may be lost.",
                 &[("name", &confirm.name), ("pid", &pid)],
             ),
-            tr("End process"),
+            app.tr("End process"),
         )
     };
     AlertDialog::new(title, body)
         .width(460.0)
-        .button(tr("Cancel"))
+        .button(app.tr("Cancel"))
         .button(action)
 }
 
@@ -1783,7 +1793,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     for event in events {
         if let Event::Window(WindowEvent::Focused(focused)) = event {
@@ -1814,6 +1824,7 @@ pub fn handle_events(
     }
 
     let layout = chrome(
+        app,
         size,
         theme,
         text,
@@ -1979,9 +1990,9 @@ fn handle_menu_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
-    let anchor = menu_anchor(size, theme, text);
+    let anchor = menu_anchor(app, size, theme, text);
     if let Some(state) = &mut app.menu {
         state.anchor = anchor;
     }
@@ -2036,7 +2047,7 @@ fn handle_menu_events(
                 if key.modifiers.ctrl && key.keysym == KEY_R {
                     app.menu = None;
                     app.refresh();
-                    app.show_toast(tr("Process list refreshed"));
+                    app.show_toast(app.tr("Process list refreshed"));
                     break;
                 }
                 if key.modifiers.ctrl && key.keysym == KEY_G {
@@ -2060,7 +2071,7 @@ fn handle_context_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let Some(panel) = app
         .context
@@ -2129,7 +2140,7 @@ fn handle_context_events(
                 if key.modifiers.ctrl && key.keysym == KEY_R {
                     app.context = None;
                     app.refresh();
-                    app.show_toast(tr("Process list refreshed"));
+                    app.show_toast(app.tr("Process list refreshed"));
                     break;
                 }
                 if key.modifiers.ctrl && key.keysym == KEY_Q {
@@ -2148,12 +2159,12 @@ fn handle_confirm_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let Some(confirm) = app.confirm.clone() else {
         return;
     };
-    let dialog = confirm_dialog(&confirm);
+    let dialog = confirm_dialog(app, &confirm);
 
     for event in events {
         match event {
@@ -2198,7 +2209,7 @@ fn handle_about_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     for event in events {
         match event {
@@ -2255,10 +2266,10 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
             KEY_R => {
                 if app.tab == Tab::Privacy {
                     app.refresh_security();
-                    app.show_toast(tr("Privacy refreshed"));
+                    app.show_toast(app.tr("Privacy refreshed"));
                 } else {
                     app.refresh();
-                    app.show_toast(tr("Process list refreshed"));
+                    app.show_toast(app.tr("Process list refreshed"));
                 }
                 return;
             }
@@ -2307,7 +2318,7 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
             KEY_ESCAPE => app.set_tab(Tab::Processes),
             KEY_F5 => {
                 app.refresh_security();
-                app.show_toast(tr("Privacy refreshed"));
+                app.show_toast(app.tr("Privacy refreshed"));
             }
             KEY_F1 => app.show_about(),
             _ => {}
@@ -2377,7 +2388,7 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
         KEY_F1 => app.show_about(),
         KEY_F5 => {
             app.refresh();
-            app.show_toast(tr("Process list refreshed"));
+            app.show_toast(app.tr("Process list refreshed"));
         }
         _ => {
             if key.modifiers.logo {
@@ -2413,8 +2424,8 @@ fn details_close_icon(panel: Rect) -> Rect {
     Rect::from_xywh(panel.right() - 40.0, panel.y() + 12.0, 28.0, 28.0)
 }
 
-fn details_close_button(panel: Rect, text: &TextEngine, theme: &Theme) -> Rect {
-    let label = tr("Close dialog");
+fn details_close_button(app: &App, panel: Rect, text: &dyn TextLayout, theme: &Theme) -> Rect {
+    let label = app.tr("Close dialog");
     let width = text
         .measure(&label, theme.typography.body.size, weight::MEDIUM)
         .width
@@ -2474,7 +2485,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         x,
         panel.y() + 30.0,
-        &tr("Process details"),
+        &app.tr("Process details"),
         head,
         weight::BOLD,
         theme.colors.text,
@@ -2525,24 +2536,24 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
                 format_bytes(io.write_bytes)
             )
         })
-        .unwrap_or_else(|| tr("No access"));
+        .unwrap_or_else(|| app.tr("No access"));
     let cells = [
         (
-            tr("User"),
+            app.tr("User"),
             details.user.clone(),
-            tr("CPU"),
+            app.tr("CPU"),
             format!("{:.1}%", details.cpu_percent),
         ),
         (
-            tr("Memory"),
+            app.tr("Memory"),
             format_memory(details.rss_kib),
-            tr("Threads"),
+            app.tr("Threads"),
             details.threads_total.to_string(),
         ),
         (
-            tr("State"),
-            tr(procs::state_key(details.state)).to_owned(),
-            tr("Disk I/O (r/w)"),
+            app.tr("State"),
+            app.tr(procs::state_key(details.state)).to_owned(),
+            app.tr("Disk I/O (r/w)"),
             io,
         ),
     ];
@@ -2601,7 +2612,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         x,
         header_y,
-        &tr("Thread"),
+        &app.tr("Thread"),
         cap,
         weight::MEDIUM,
         theme.colors.dim_text,
@@ -2609,7 +2620,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_right(
         nice_x,
         header_y,
-        &tr("Nice"),
+        &app.tr("Nice"),
         cap,
         weight::MEDIUM,
         theme.colors.dim_text,
@@ -2617,7 +2628,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_right(
         state_x,
         header_y,
-        &tr("State"),
+        &app.tr("State"),
         cap,
         weight::MEDIUM,
         theme.colors.dim_text,
@@ -2625,13 +2636,13 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_right(
         cpu_x,
         header_y,
-        &tr("CPU"),
+        &app.tr("CPU"),
         cap,
         weight::MEDIUM,
         theme.colors.dim_text,
     );
 
-    let footer = details_close_button(panel, ctx.text, &theme);
+    let footer = details_close_button(app, panel, ctx.text, &theme);
     let first_row = header_y + 18.0;
     let max_rows = (((footer.y() - 10.0 - first_row) / DETAILS_THREAD_H).floor() as usize).max(0);
     let name_w = (nice_x - x - 16.0).max(60.0);
@@ -2639,7 +2650,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
         ctx.label_left(
             x,
             first_row + 8.0,
-            &tr("No thread data"),
+            &app.tr("No thread data"),
             body,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -2680,7 +2691,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
         );
     }
     if details.threads.len() > max_rows && max_rows > 0 {
-        let more = tr_args(
+        let more = app.tr_args(
             "+{n} more threads",
             &[("n", &(details.threads.len() - max_rows).to_string())],
         );
@@ -2706,7 +2717,7 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_center(
         footer.center().x,
         footer.center().y,
-        &tr("Close dialog"),
+        &app.tr("Close dialog"),
         body,
         weight::MEDIUM,
         theme.colors.accent_fg,
@@ -2718,11 +2729,11 @@ fn handle_details_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let panel = details_panel(size, theme);
     let close_icon = details_close_icon(panel);
-    let footer = details_close_button(panel, text, theme);
+    let footer = details_close_button(app, panel, text, theme);
     for event in events {
         match event {
             Event::PointerButton(button)
@@ -2755,6 +2766,7 @@ mod tests {
     use crate::prefs::Prefs;
     use crate::procs::{Process, Snapshot, SystemInfo};
     use libluna_core::{Modifiers, Point, PointerEvent};
+    use libluna_render::TextEngine;
 
     fn process(pid: u32, name: &str, uid: u32, cpu: f32, rss: u64) -> Process {
         Process {
@@ -2839,11 +2851,13 @@ mod tests {
 
         app.close_search();
         paint_once(&mut app, Size::new(980.0, 700.0));
-        app.open_menu(menu_anchor(
+        let anchor = menu_anchor(
+            &app,
             Size::new(980.0, 700.0),
             &Theme::dark(),
             &TextEngine::system(),
-        ));
+        );
+        app.open_menu(anchor);
         paint_once(&mut app, Size::new(980.0, 700.0));
 
         app.menu = None;
