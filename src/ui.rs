@@ -7,8 +7,9 @@ use libluna_core::{
 };
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    paint_icon, AlertDialog, Button, ButtonVariant, ControlsSide, HeaderBar, IconName, MenuButton,
-    PaintCtx, ScrollDrag, Switch, TitleAlign, WindowControl,
+    centered_modal, edge_scrollbar_viewport, paint_close_button, paint_icon, paint_inner_surface,
+    paint_modal_card, scrollbar_hover_at, Button, ButtonVariant, ControlsSide, HeaderBar, IconName,
+    IconTile, MenuButton, PaintCtx, ScrollDrag, SectionHeading, Switch, TitleAlign, WindowControl,
 };
 
 use crate::app::{Action, App, ChartHistory, Confirm, ContextState, MenuState, SortKey, Tab};
@@ -52,6 +53,7 @@ const KEY_X: u32 = 0x78;
 /// Wspólny układ okna.
 #[derive(Debug, Clone, Copy)]
 struct Chrome {
+    window: Rect,
     header: Rect,
     menu: Rect,
     /// Pasek wykresów (gdy włączony i jest dość miejsca).
@@ -194,6 +196,7 @@ fn chrome(
     );
 
     Chrome {
+        window: Rect::from_size(size),
         header,
         menu,
         charts,
@@ -221,10 +224,7 @@ pub fn menu_anchor(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) 
 
 fn paint_card(ctx: &mut PaintCtx, rect: Rect) {
     let theme = *ctx.theme;
-    ctx.scene
-        .fill_rounded_rect(rect, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(rect, theme.radius.large, 1.0, theme.colors.border);
+    libluna_widgets::paint_glass_card(ctx, rect, theme.radius.large);
 }
 
 fn hit(app: &mut App, action: Action, rect: Rect) {
@@ -280,7 +280,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
                 paint_detail(app, &mut ctx, detail);
             }
         }
-        Tab::Privacy => paint_privacy(app, &mut ctx, layout.content),
+        Tab::Privacy => paint_privacy(app, &mut ctx, layout.content, layout.window),
     }
     paint_status(app, &mut ctx, layout.status);
 
@@ -302,13 +302,13 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     if app.details.is_some() {
         paint_details(app, &mut ctx, size);
     }
-    if let Some(confirm) = &app.confirm {
+    if app.confirm.is_some() {
         app.hits.clear();
-        confirm_dialog(app, confirm).paint(&mut ctx, size);
+        paint_confirm(app, &mut ctx, size);
     }
-    if let Some(about) = &app.about {
+    if app.about {
         app.hits.clear();
-        about.paint(&mut ctx, size);
+        paint_about(app, &mut ctx, size);
     }
 
     app.toast.paint(&mut ctx, size);
@@ -423,14 +423,23 @@ enum PrivBlock {
 impl PrivBlock {
     fn height(&self) -> f64 {
         match self {
-            PrivBlock::Heading(_) => 34.0,
-            PrivBlock::Info { .. } => 48.0,
-            PrivBlock::Prompt(_) => 62.0,
-            PrivBlock::Activity(_) => 46.0,
-            PrivBlock::Decision(_) => 36.0,
+            PrivBlock::Heading(_) => 38.0,
+            PrivBlock::Info { .. } => 66.0,
+            PrivBlock::Prompt(_) => 76.0,
+            PrivBlock::Activity(_) => 60.0,
+            PrivBlock::Decision(_) => 44.0,
             PrivBlock::Log(_) => 22.0,
-            PrivBlock::Empty { .. } => 72.0,
+            PrivBlock::Empty { .. } => 132.0,
         }
+    }
+}
+
+fn capability_icon(key: &str) -> IconName {
+    match key {
+        "mic" => IconName::Microphone,
+        "camera" => IconName::Camera,
+        "network" => IconName::Globe,
+        _ => IconName::Shield,
     }
 }
 
@@ -505,14 +514,15 @@ fn privacy_total_height(app: &App) -> f64 {
         + 2.0 * PRIV_PAD
 }
 
-fn paint_privacy(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
+fn paint_privacy(app: &mut App, ctx: &mut PaintCtx, area: Rect, window: Rect) {
     let theme = *ctx.theme;
     paint_card(ctx, area);
     ctx.scene.push_clip_rounded(area, theme.radius.large);
 
     let blocks = privacy_blocks(app);
     let total = privacy_total_height(app);
-    app.security_scroll.configure(area, total);
+    let bar_vp = edge_scrollbar_viewport(area, window, &theme);
+    app.security_scroll.configure(bar_vp, total);
     let offset = app.security_scroll.offset();
     let mut y = area.y() + PRIV_PAD - offset;
     for block in &blocks {
@@ -524,8 +534,8 @@ fn paint_privacy(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
         y += h;
     }
 
-    app.security_scroll.paint_scrollbar(ctx, area);
     ctx.scene.pop_clip();
+    app.security_scroll.paint_scrollbar(ctx, bar_vp);
     ctx.scene
         .stroke_rounded_rect(area, theme.radius.large, 1.0, theme.colors.border);
 }
@@ -535,72 +545,83 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
     let body = theme.typography.body.size;
     let cap = theme.typography.caption.size;
     match block {
-        PrivBlock::Heading(title) => ctx.label_left(
-            rect.x(),
-            rect.center().y,
-            title,
-            theme.typography.heading.size,
-            weight::BOLD,
-            theme.colors.text,
-        ),
+        PrivBlock::Heading(title) => {
+            SectionHeading::new(title.clone()).paint(ctx, rect);
+        }
         PrivBlock::Info { title, detail } => {
-            ctx.label_left(
-                rect.x(),
-                rect.y() + 16.0,
+            paint_inner_surface(ctx, rect, theme.radius.medium);
+            let tile = Rect::from_xywh(rect.x() + 12.0, rect.center().y - 16.0, 32.0, 32.0);
+            IconTile::new(IconName::Shield).accent().paint(ctx, tile);
+            let text_x = tile.right() + 12.0;
+            let text_w = (rect.right() - 14.0 - text_x).max(0.0);
+            ctx.label_left_fit(
+                text_x,
+                rect.y() + 24.0,
                 title,
                 body,
                 weight::MEDIUM,
                 theme.colors.text,
+                text_w,
             );
-            ctx.label_left(
-                rect.x(),
-                rect.y() + 36.0,
+            ctx.label_left_fit(
+                text_x,
+                rect.y() + 45.0,
                 detail,
                 cap,
                 weight::NORMAL,
                 theme.colors.dim_text,
+                text_w,
             );
         }
         PrivBlock::Prompt(index) => {
             let Some(prompt) = app.security.prompts.get(*index) else {
                 return;
             };
+            paint_inner_surface(ctx, rect, theme.radius.medium);
             let name = if prompt.name.is_empty() {
                 prompt.app.clone()
             } else {
                 prompt.name.clone()
             };
-            ctx.label_left(
-                rect.x(),
-                rect.y() + 18.0,
-                &name,
-                body,
-                weight::MEDIUM,
-                theme.colors.text,
-            );
-            let mut detail = capability_label(app, &prompt.cap);
-            if let Some(remote) = &prompt.remote {
-                detail.push_str(" · ");
-                detail.push_str(remote);
-            }
-            ctx.label_left(
-                rect.x(),
-                rect.y() + 40.0,
-                &detail,
-                cap,
-                weight::NORMAL,
-                theme.colors.dim_text,
-            );
+            let tile = Rect::from_xywh(rect.x() + 12.0, rect.center().y - 16.0, 32.0, 32.0);
+            IconTile::new(capability_icon(&prompt.cap))
+                .accent()
+                .paint(ctx, tile);
+            let text_x = tile.right() + 12.0;
             let btn_w = 88.0;
             let btn_h = 28.0;
             let allow_rect = Rect::from_xywh(
-                rect.right() - btn_w,
+                rect.right() - 12.0 - btn_w,
                 rect.center().y - btn_h / 2.0,
                 btn_w,
                 btn_h,
             );
             let block_rect =
                 Rect::from_xywh(allow_rect.x() - 8.0 - btn_w, allow_rect.y(), btn_w, btn_h);
+            let text_w = (block_rect.x() - 10.0 - text_x).max(0.0);
+            ctx.label_left_fit(
+                text_x,
+                rect.y() + 27.0,
+                &name,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+                text_w,
+            );
+            let mut detail = capability_label(app, &prompt.cap);
+            if let Some(remote) = &prompt.remote {
+                detail.push_str(" · ");
+                detail.push_str(remote);
+            }
+            ctx.label_left_fit(
+                text_x,
+                rect.y() + 49.0,
+                &detail,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+                text_w,
+            );
             let mut allow = Button::new(app.tr("Allow")).variant(ButtonVariant::Suggested);
             allow.set_hovered(is_hovered(app, allow_rect));
             allow.paint(ctx, allow_rect);
@@ -628,6 +649,7 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
             let Some(activity) = app.security.activities.get(*index) else {
                 return;
             };
+            paint_inner_surface(ctx, rect, theme.radius.medium);
             let name = if activity.name.is_empty() {
                 activity.app.clone()
             } else {
@@ -638,17 +660,19 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
                 Status::Ask => app.tr("Asking"),
                 Status::Denied => app.tr("Blocked"),
             };
-            ctx.label_left(
-                rect.x(),
-                rect.y() + 16.0,
+            let status_w = ctx.measure(&status, cap, weight::MEDIUM) + 4.0;
+            ctx.label_left_fit(
+                rect.x() + 12.0,
+                rect.y() + 20.0,
                 &name,
                 body,
                 weight::MEDIUM,
                 theme.colors.text,
+                (rect.width() - 24.0 - status_w).max(0.0),
             );
             ctx.label_right(
-                rect.right(),
-                rect.y() + 16.0,
+                rect.right() - 12.0,
+                rect.y() + 20.0,
                 &status,
                 cap,
                 weight::MEDIUM,
@@ -662,19 +686,21 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
             if let Some(remote) = &activity.remote {
                 detail.push(remote.clone());
             }
-            ctx.label_left(
-                rect.x(),
-                rect.y() + 36.0,
+            ctx.label_left_fit(
+                rect.x() + 12.0,
+                rect.y() + 41.0,
                 &detail.join(" · "),
                 cap,
                 weight::NORMAL,
                 theme.colors.dim_text,
+                (rect.width() - 24.0).max(0.0),
             );
         }
         PrivBlock::Decision(index) => {
             let Some(decision) = app.security.decisions.get(*index) else {
                 return;
             };
+            paint_inner_surface(ctx, rect, theme.radius.medium);
             let verb = if decision.allow {
                 app.tr("Allowed")
             } else {
@@ -685,35 +711,46 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
                 .iter()
                 .map(|cap| capability_label(app, cap))
                 .collect();
-            ctx.label_left(
-                rect.x(),
+            ctx.label_left_fit(
+                rect.x() + 12.0,
                 rect.center().y,
                 &decision.app,
                 body,
                 weight::MEDIUM,
                 theme.colors.text,
+                (rect.width() - 24.0).max(0.0),
             );
-            ctx.label_left(
-                rect.x() + 180.0,
+            let detail = format!("{verb}: {}", caps.join(", "));
+            let app_w = ctx.measure(&decision.app, body, weight::MEDIUM) + 24.0;
+            let detail_x = (rect.x() + 12.0 + app_w).max(rect.x() + 12.0 + 160.0);
+            ctx.label_left_fit(
+                detail_x,
                 rect.center().y,
-                &format!("{verb}: {}", caps.join(", ")),
+                &detail,
                 cap,
                 weight::NORMAL,
                 theme.colors.dim_text,
+                (rect.right() - 12.0 - detail_x).max(0.0),
             );
         }
-        PrivBlock::Log(line) => ctx.label_left(
-            rect.x(),
-            rect.center().y,
-            line,
-            cap,
-            weight::NORMAL,
-            theme.colors.dim_text,
-        ),
+        PrivBlock::Log(line) => {
+            ctx.label_left_fit(
+                rect.x() + 12.0,
+                rect.center().y,
+                line,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+                (rect.width() - 24.0).max(0.0),
+            );
+        }
         PrivBlock::Empty { title, detail } => {
+            paint_inner_surface(ctx, rect, theme.radius.medium);
+            let tile = Rect::from_xywh(rect.center().x - 22.0, rect.y() + 24.0, 44.0, 44.0);
+            IconTile::new(IconName::Shield).neutral().paint(ctx, tile);
             ctx.label_center(
                 rect.center().x,
-                rect.center().y - 10.0,
+                rect.y() + 86.0,
                 title,
                 body,
                 weight::MEDIUM,
@@ -721,7 +758,7 @@ fn paint_priv_block(app: &mut App, ctx: &mut PaintCtx, block: &PrivBlock, rect: 
             );
             ctx.label_center(
                 rect.center().x,
-                rect.center().y + 12.0,
+                rect.y() + 108.0,
                 detail,
                 cap,
                 weight::NORMAL,
@@ -832,15 +869,17 @@ fn paint_cores_card(app: &App, ctx: &mut PaintCtx, card: Rect, cores: &[f32]) {
         inner.width() * 0.45,
     );
 
-    let plot = Rect::from_xywh(
+    let plot_outer = Rect::from_xywh(
         inner.x(),
-        inner.y() + 24.0,
+        inner.y() + 22.0,
         inner.width(),
-        (inner.height() - 24.0).max(0.0),
+        (inner.height() - 22.0).max(0.0),
     );
-    if plot.height() <= 0.0 || cores.is_empty() {
+    if plot_outer.height() <= 12.0 || plot_outer.width() <= 0.0 || cores.is_empty() {
         return;
     }
+    paint_inner_surface(ctx, plot_outer, theme.radius.small);
+    let plot = plot_outer.deflate(Insets::splat(6.0));
 
     let n = cores.len();
     let cols = if n > 16 && plot.width() >= 190.0 {
@@ -964,15 +1003,17 @@ fn paint_chart_card(
         inner.width() * 0.45,
     );
 
-    let plot = Rect::from_xywh(
+    let plot_outer = Rect::from_xywh(
         inner.x(),
-        inner.y() + 26.0,
+        inner.y() + 24.0,
         inner.width(),
-        (inner.height() - 26.0).max(0.0),
+        (inner.height() - 24.0).max(0.0),
     );
-    if plot.height() <= 0.0 {
+    if plot_outer.height() <= 12.0 || plot_outer.width() <= 0.0 {
         return;
     }
+    paint_inner_surface(ctx, plot_outer, theme.radius.small);
+    let plot = plot_outer.deflate(Insets::splat(6.0));
     for fraction in [0.25, 0.5, 0.75] {
         let y = plot.bottom() - plot.height() * fraction;
         ctx.scene.fill_rect(
@@ -1207,8 +1248,8 @@ fn paint_list(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
 
     app.list_viewport = layout.list_body;
     let count = app.filtered.len();
-    app.scroll
-        .configure(layout.list_body, count as f64 * ROW_HEIGHT);
+    let bar_vp = edge_scrollbar_viewport(layout.list_body, layout.window, &theme);
+    app.scroll.configure(bar_vp, count as f64 * ROW_HEIGHT);
     let offset = app.scroll.offset();
 
     for visible in 0..count {
@@ -1242,8 +1283,8 @@ fn paint_list(app: &mut App, ctx: &mut PaintCtx, layout: &Chrome) {
         );
     }
 
-    app.scroll.paint_scrollbar(ctx, layout.list_body);
     ctx.scene.pop_clip();
+    app.scroll.paint_scrollbar(ctx, bar_vp);
     ctx.scene
         .stroke_rounded_rect(layout.list, theme.radius.large, 1.0, theme.colors.border);
 }
@@ -1470,13 +1511,6 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
         theme.colors.dim_text,
     );
 
-    let mut y = inner.y() + heading_h + 26.0;
-    ctx.scene.fill_rect(
-        Rect::from_xywh(inner.x(), y, inner.width(), 1.0),
-        theme.colors.border,
-    );
-    y += 10.0;
-
     let age = {
         let seconds = info.start_jiffies as f64 / procs::clock_ticks().max(1) as f64;
         let age = app.snapshot.system.uptime.as_secs_f64() - seconds;
@@ -1496,25 +1530,41 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
         .fold(0.0_f64, f64::max)
         + 12.0;
     let row_h = theme.typography.body.line_height + 4.0;
+    let stats_top = inner.y() + heading_h + 24.0;
+    let stats = Rect::from_xywh(
+        inner.x(),
+        stats_top,
+        inner.width(),
+        row_h * rows.len() as f64 + 16.0,
+    );
+    paint_inner_surface(ctx, stats, theme.radius.medium);
+    let mut row_cy = stats.y() + 8.0 + row_h / 2.0;
     for (label, value) in rows {
         ctx.label_left(
-            inner.x(),
-            y,
+            stats.x() + 12.0,
+            row_cy,
             &label,
             cap,
             weight::NORMAL,
             theme.colors.dim_text,
         );
-        let values_x = inner.x() + label_w;
+        let values_x = stats.x() + 12.0 + label_w;
         let value = ellipsize(
             ctx,
             &value,
-            (inner.right() - values_x).max(0.0),
+            (stats.right() - 12.0 - values_x).max(0.0),
             body,
             weight::NORMAL,
         );
-        ctx.label_left(values_x, y, &value, body, weight::NORMAL, theme.colors.text);
-        y += row_h;
+        ctx.label_left(
+            values_x,
+            row_cy,
+            &value,
+            body,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+        row_cy += row_h;
     }
 
     let button_h = theme.metrics.button.height;
@@ -1522,22 +1572,32 @@ fn paint_detail(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     // Przyciski jeden nad drugim: pełna szerokość panelu mieści długie
     // tłumaczenia („Wymuś zamknięcie”) bez przycinania.
     let buttons_top = inner.bottom() - button_h * 2.0 - gap;
-    if y + row_h < buttons_top {
-        y += 6.0;
+    let cmd_top = stats.bottom() + 10.0;
+    if cmd_top + 44.0 < buttons_top {
         ctx.label_left(
-            inner.x(),
-            y,
+            inner.x() + 4.0,
+            cmd_top + 8.0,
             &app.tr("Command line"),
             cap,
             weight::MEDIUM,
             theme.colors.dim_text,
         );
-        y += theme.typography.caption.line_height + 4.0;
-        let max_y = (buttons_top - 6.0).max(y);
+        let surface = Rect::from_xywh(
+            inner.x(),
+            cmd_top + 20.0,
+            inner.width(),
+            (buttons_top - 8.0 - (cmd_top + 20.0)).max(0.0),
+        );
+        paint_inner_surface(ctx, surface, theme.radius.small);
         // Wspólny helper libLuny: zawija **i** przycina, więc długie ścieżki
         // (`/home/…/zed-editor`) nie wychodzą za kartę.
         ctx.paragraph(
-            Rect::from_xywh(inner.x(), y, inner.width(), (max_y - y).max(0.0)),
+            Rect::from_xywh(
+                surface.x() + 10.0,
+                surface.y() + 8.0,
+                (surface.width() - 20.0).max(0.0),
+                (surface.height() - 16.0).max(0.0),
+            ),
             &info.cmdline,
             cap,
             theme.typography.caption.line_height,
@@ -1653,31 +1713,207 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, rect: Rect) {
     );
 }
 
-fn confirm_dialog(app: &App, confirm: &Confirm) -> AlertDialog {
+const CONFIRM_W: f64 = 480.0;
+const CONFIRM_H: f64 = 252.0;
+
+struct ConfirmLayout {
+    card: Rect,
+    inner: Rect,
+    icon: Rect,
+    close: Rect,
+    cancel: Rect,
+    confirm: Rect,
+}
+
+fn confirm_layout(
+    app: &App,
+    confirm: &Confirm,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> ConfirmLayout {
+    let card = centered_modal(size, CONFIRM_W, CONFIRM_H);
+    let inner = card.deflate(Insets::symmetric(20.0, 18.0));
+    let icon = Rect::from_xywh(inner.x(), inner.y(), 36.0, 36.0);
+    let close = Rect::from_xywh(inner.right() - 28.0, inner.y() - 3.0, 28.0, 28.0);
+    let button_h = theme.metrics.button.height;
+    let body_size = theme.typography.body.size;
+    let action = if confirm.force {
+        app.tr("Force kill")
+    } else {
+        app.tr("End process")
+    };
+    let action_w = (text.measure(&action, body_size, weight::MEDIUM).width + 40.0).max(112.0);
+    let cancel_w = (text
+        .measure(&app.tr("Cancel"), body_size, weight::MEDIUM)
+        .width
+        + 36.0)
+        .max(96.0);
+    let confirm_rect = Rect::from_xywh(
+        inner.right() - action_w,
+        inner.bottom() - button_h,
+        action_w,
+        button_h,
+    );
+    let cancel_rect = Rect::from_xywh(
+        confirm_rect.x() - 10.0 - cancel_w,
+        confirm_rect.y(),
+        cancel_w,
+        button_h,
+    );
+    ConfirmLayout {
+        card,
+        inner,
+        icon,
+        close,
+        cancel: cancel_rect,
+        confirm: confirm_rect,
+    }
+}
+
+fn confirm_title(app: &App, confirm: &Confirm) -> String {
+    if confirm.force {
+        app.tr("Force kill")
+    } else {
+        app.tr("End process")
+    }
+}
+
+fn confirm_body(app: &App, confirm: &Confirm) -> String {
     let pid = confirm.pid.to_string();
-    let (title, body, action) = if confirm.force {
-        (
-            app.tr("Force kill"),
-            app.tr_args(
-                "Force-kill \"{name}\" (PID {pid})? Unsaved work may be lost.",
-                &[("name", &confirm.name), ("pid", &pid)],
-            ),
-            app.tr("Force kill"),
+    if confirm.force {
+        app.tr_args(
+            "Force-kill \"{name}\" (PID {pid})? Unsaved work may be lost.",
+            &[("name", &confirm.name), ("pid", &pid)],
         )
     } else {
-        (
-            app.tr("End process"),
-            app.tr_args(
-                "End \"{name}\" (PID {pid})? Unsaved work may be lost.",
-                &[("name", &confirm.name), ("pid", &pid)],
-            ),
-            app.tr("End process"),
+        app.tr_args(
+            "End \"{name}\" (PID {pid})? Unsaved work may be lost.",
+            &[("name", &confirm.name), ("pid", &pid)],
         )
+    }
+}
+
+fn paint_confirm(app: &App, ctx: &mut PaintCtx, size: Size) {
+    let Some(confirm) = app.confirm.clone() else {
+        return;
     };
-    AlertDialog::new(title, body)
-        .width(460.0)
-        .button(app.tr("Cancel"))
-        .button(action)
+    let theme = *ctx.theme;
+    let lay = confirm_layout(app, &confirm, size, &theme, ctx.text);
+    paint_modal_card(ctx, size, CONFIRM_W, CONFIRM_H);
+    paint_close_button(ctx, lay.close, is_hovered(app, lay.close));
+    IconTile::new(IconName::Power).accent().paint(ctx, lay.icon);
+    ctx.label_left_fit(
+        lay.icon.right() + 10.0,
+        lay.icon.center().y,
+        &confirm_title(app, &confirm),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+        (lay.close.x() - lay.icon.right() - 16.0).max(0.0),
+    );
+    let body_top = lay.icon.bottom() + 16.0;
+    let body_height = (lay.cancel.y() - 12.0 - body_top).max(0.0);
+    ctx.paragraph(
+        Rect::from_xywh(lay.inner.x(), body_top, lay.inner.width(), body_height),
+        &confirm_body(app, &confirm),
+        theme.typography.body.size,
+        theme.typography.body.line_height,
+        weight::NORMAL,
+        theme.colors.text,
+        3,
+    );
+    let mut cancel = Button::new(app.tr("Cancel"));
+    cancel.set_hovered(is_hovered(app, lay.cancel));
+    cancel.paint(ctx, lay.cancel);
+    let mut action = Button::new(confirm_title(app, &confirm)).variant(ButtonVariant::Destructive);
+    action.set_hovered(is_hovered(app, lay.confirm));
+    action.paint(ctx, lay.confirm);
+}
+
+const ABOUT_W: f64 = 440.0;
+const ABOUT_H: f64 = 390.0;
+
+struct AboutLayout {
+    card: Rect,
+    close: Rect,
+    done: Rect,
+}
+
+fn about_layout(size: Size, theme: &Theme) -> AboutLayout {
+    let card = centered_modal(size, ABOUT_W, ABOUT_H);
+    let inner = card.deflate(Insets::symmetric(20.0, 18.0));
+    let close = Rect::from_xywh(inner.right() - 28.0, inner.y() - 3.0, 28.0, 28.0);
+    let button_h = theme.metrics.button.height;
+    let done_w = 120.0;
+    let done = Rect::from_xywh(
+        card.center().x - done_w / 2.0,
+        inner.bottom() - button_h,
+        done_w,
+        button_h,
+    );
+    AboutLayout { card, close, done }
+}
+
+fn paint_about(app: &App, ctx: &mut PaintCtx, size: Size) {
+    let theme = *ctx.theme;
+    let lay = about_layout(size, &theme);
+    paint_modal_card(ctx, size, ABOUT_W, ABOUT_H);
+    paint_close_button(ctx, lay.close, is_hovered(app, lay.close));
+
+    let center = lay.card.center();
+    let icon_rect = Rect::from_xywh(center.x - 32.0, lay.card.y() + 34.0, 64.0, 64.0);
+    IconTile::new(IconName::Monitor)
+        .accent()
+        .paint(ctx, icon_rect);
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 126.0,
+        &app.tr("Task Manager"),
+        theme.typography.title.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 148.0,
+        env!("CARGO_PKG_VERSION"),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+
+    let text_w = (lay.card.width() - 80.0).max(160.0);
+    let text_x = center.x - text_w / 2.0;
+    ctx.paragraph(
+        Rect::from_xywh(text_x, lay.card.y() + 168.0, text_w, 44.0),
+        &app.tr("Process and system monitor for the Luna desktop."),
+        theme.typography.body.size,
+        theme.typography.body.line_height,
+        weight::NORMAL,
+        theme.colors.text,
+        2,
+    );
+    ctx.paragraph(
+        Rect::from_xywh(text_x, lay.card.y() + 216.0, text_w, 58.0),
+        &app.tr("Everything is read locally from /proc. No network access and no data leaves this computer."),
+        theme.typography.caption.size,
+        theme.typography.caption.line_height,
+        weight::NORMAL,
+        theme.colors.dim_text,
+        3,
+    );
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 290.0,
+        "© 2026 Luna Project · GPL-3.0-or-later",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.accent,
+    );
+    let mut done = Button::new(app.tr("Done")).variant(ButtonVariant::Suggested);
+    done.set_hovered(is_hovered(app, lay.done));
+    done.paint(ctx, lay.done);
 }
 
 fn ellipsize(ctx: &PaintCtx, text: &str, width: f64, size: f64, font_weight: u16) -> String {
@@ -1802,7 +2038,7 @@ pub fn handle_events(
     }
 
     // Modalne okna przechwytują wejście, zanim trafi ono do listy.
-    if app.about.is_some() {
+    if app.about {
         handle_about_events(app, events, size, theme, text);
         return;
     }
@@ -1832,13 +2068,18 @@ pub fn handle_events(
         app.show_charts && app.tab == Tab::Processes,
     );
     let privacy = app.tab == Tab::Privacy;
+    let scroll_vp = if privacy {
+        edge_scrollbar_viewport(layout.content, layout.window, theme)
+    } else {
+        edge_scrollbar_viewport(layout.list_body, layout.window, theme)
+    };
     if privacy {
         let total = privacy_total_height(app);
-        app.security_scroll.configure(layout.content, total);
+        app.security_scroll.configure(scroll_vp, total);
     } else {
         app.list_viewport = layout.list_body;
         app.scroll
-            .configure(layout.list_body, app.filtered.len() as f64 * ROW_HEIGHT);
+            .configure(scroll_vp, app.filtered.len() as f64 * ROW_HEIGHT);
     }
     let header = HeaderBar::new().controls(ControlsSide::Right);
 
@@ -1946,6 +2187,13 @@ pub fn handle_events(
                     app.pending_move = true;
                 }
                 app.controls_hover = header.control_at(layout.header, theme, *position);
+                if privacy {
+                    app.security_scroll
+                        .set_hovered(scrollbar_hover_at(scroll_vp, *position, theme));
+                } else {
+                    app.scroll
+                        .set_hovered(scrollbar_hover_at(scroll_vp, *position, theme));
+                }
                 if let Some(search) = layout.search {
                     app.search
                         .set_hover_clear(app.search.clear_at(search, theme, *position));
@@ -1957,19 +2205,22 @@ pub fn handle_events(
                 app.pointer = None;
                 app.controls_hover = None;
                 app.search.set_hover_clear(false);
+                app.scroll.set_hovered(false);
+                app.security_scroll.set_hovered(false);
             }
             Event::PointerButton(button) if button.state == ButtonState::Released => {
                 app.search.cancel_drag();
             }
             Event::Scroll(scroll) => {
+                if !scroll_vp.contains(scroll.position) {
+                    continue;
+                }
                 if privacy {
-                    if layout.content.contains(scroll.position) {
-                        app.security_scroll
-                            .on_scroll(scroll.notches_y() * 80.0, layout.content);
-                    }
-                } else if layout.list_body.contains(scroll.position) {
+                    app.security_scroll
+                        .on_scroll(scroll.notches_y() * 80.0, scroll_vp);
+                } else {
                     app.scroll
-                        .on_scroll(scroll.notches_y() * ROW_HEIGHT * 3.0, layout.list_body);
+                        .on_scroll(scroll.notches_y() * ROW_HEIGHT * 3.0, scroll_vp);
                 }
             }
             Event::Key(key) if key.state == ButtonState::Pressed => handle_key(app, key),
@@ -2164,25 +2415,21 @@ fn handle_confirm_events(
     let Some(confirm) = app.confirm.clone() else {
         return;
     };
-    let dialog = confirm_dialog(app, &confirm);
+    let lay = confirm_layout(app, &confirm, size, theme, text);
 
     for event in events {
         match event {
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
             {
-                match dialog.action_at(size, theme, text, button.position) {
-                    // 0 = anuluj, 1 = potwierdź.
-                    Some(0) => app.confirm = None,
-                    Some(_) => app.execute_confirm(),
-                    None => {
-                        let rects = dialog.rects(size, theme, text);
-                        if !rects.dialog.panel.contains(button.position)
-                            || rects.dialog.close.contains(button.position)
-                        {
-                            app.confirm = None;
-                        }
-                    }
+                let pos = button.position;
+                if lay.confirm.contains(pos) {
+                    app.execute_confirm();
+                } else if lay.cancel.contains(pos)
+                    || lay.close.contains(pos)
+                    || !lay.card.contains(pos)
+                {
+                    app.confirm = None;
                 }
                 break;
             }
@@ -2209,30 +2456,24 @@ fn handle_about_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &dyn TextLayout,
+    _text: &dyn TextLayout,
 ) {
+    let lay = about_layout(size, theme);
     for event in events {
         match event {
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
             {
-                let close = app.about.as_ref().is_some_and(|about| {
-                    let rects = about.rects(size, theme, text);
-                    about
-                        .action_at(size, theme, text, button.position)
-                        .is_some()
-                        || rects.dialog.close.contains(button.position)
-                        || !rects.dialog.panel.contains(button.position)
-                });
-                if close {
-                    app.about = None;
+                let pos = button.position;
+                if lay.done.contains(pos) || lay.close.contains(pos) || !lay.card.contains(pos) {
+                    app.about = false;
                     break;
                 }
             }
             Event::PointerMotion { position, .. } => app.pointer = Some(*position),
             Event::PointerLeave => app.pointer = None,
             Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == KEY_ESCAPE => {
-                app.about = None;
+                app.about = false;
                 break;
             }
             Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
@@ -2410,31 +2651,31 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
 // ── Okno „Szczegóły procesu” (PPM → „Szczegóły procesu”) ──
 
 const DETAILS_W: f64 = 560.0;
-const DETAILS_H: f64 = 520.0;
+const DETAILS_H: f64 = 540.0;
 const DETAILS_THREAD_H: f64 = 26.0;
 
 /// Prostokąt okna szczegółów (wyśrodkowany, z marginesem na małych ekranach).
 fn details_panel(size: Size, _theme: &Theme) -> Rect {
-    let w = (size.width - 80.0).clamp(320.0, DETAILS_W);
-    let h = (size.height - 80.0).clamp(280.0, DETAILS_H);
-    Rect::from_xywh((size.width - w) / 2.0, (size.height - h) / 2.0, w, h)
+    centered_modal(size, DETAILS_W, DETAILS_H)
 }
 
 fn details_close_icon(panel: Rect) -> Rect {
-    Rect::from_xywh(panel.right() - 40.0, panel.y() + 12.0, 28.0, 28.0)
+    Rect::from_xywh(panel.right() - 40.0, panel.y() + 18.0, 28.0, 28.0)
 }
 
 fn details_close_button(app: &App, panel: Rect, text: &dyn TextLayout, theme: &Theme) -> Rect {
     let label = app.tr("Close dialog");
-    let width = text
+    let width = (text
         .measure(&label, theme.typography.body.size, weight::MEDIUM)
         .width
-        + 32.0;
+        + 36.0)
+        .max(112.0);
+    let height = theme.metrics.button.height;
     Rect::from_xywh(
         panel.right() - 20.0 - width,
-        panel.bottom() - 20.0 - 32.0,
+        panel.bottom() - 20.0 - height,
         width,
-        32.0,
+        height,
     )
 }
 
@@ -2460,21 +2701,8 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     let Some(details) = app.details.clone() else {
         return;
     };
-    let panel = details_panel(size, &theme);
-    // Przyciemnienie tła — okno jest modalne.
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.35));
-    ctx.scene.fill_rounded_rect(
-        Rect::from_xywh(
-            panel.x() + 2.0,
-            panel.y() + 4.0,
-            panel.width(),
-            panel.height(),
-        ),
-        theme.radius.large,
-        Color::rgba(0.0, 0.0, 0.0, 0.28),
-    );
-    paint_card(ctx, panel);
+    let panel = centered_modal(size, DETAILS_W, DETAILS_H);
+    paint_modal_card(ctx, size, DETAILS_W, DETAILS_H);
 
     let body = theme.typography.body.size;
     let cap = theme.typography.caption.size;
@@ -2482,49 +2710,41 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     let pad = 20.0;
     let x = panel.x() + pad;
 
-    ctx.label_left(
-        x,
+    // Zamknij (×) w prawym górnym rogu.
+    let close_icon = details_close_icon(panel);
+    paint_close_button(
+        ctx,
+        close_icon,
+        app.pointer.is_some_and(|p| close_icon.contains(p)),
+    );
+    let tile = Rect::from_xywh(x, panel.y() + 18.0, 32.0, 32.0);
+    IconTile::new(IconName::Monitor).accent().paint(ctx, tile);
+    let title_x = tile.right() + 12.0;
+    let title_w = (close_icon.x() - 12.0 - title_x).max(0.0);
+    ctx.label_left_fit(
+        title_x,
         panel.y() + 30.0,
         &app.tr("Process details"),
         head,
         weight::BOLD,
         theme.colors.text,
+        title_w,
     );
-    // Zamknij (×) w prawym górnym rogu.
-    let close_icon = details_close_icon(panel);
-    if app.pointer.is_some_and(|p| close_icon.contains(p)) {
-        ctx.scene.fill_rounded_rect(
-            close_icon,
-            theme.radius.small,
-            libluna_widgets::hover_fill(&theme),
-        );
-    }
-    paint_icon(
-        ctx,
-        IconName::Close,
-        close_icon.deflate(Insets::new(7.0, 7.0, 7.0, 7.0)),
-        theme.colors.dim_text,
-    );
-
     let subtitle = format!(
         "{} · PID {} · PPID {}",
         details.name, details.pid, details.ppid
     );
-    let subtitle = ellipsize(
-        ctx,
-        &subtitle,
-        panel.width() - 2.0 * pad - 40.0,
-        cap,
-        weight::NORMAL,
-    );
+    let subtitle = ellipsize(ctx, &subtitle, title_w, cap, weight::NORMAL);
     ctx.label_left(
-        x,
-        panel.y() + 50.0,
+        title_x,
+        panel.y() + 52.0,
         &subtitle,
         cap,
         weight::NORMAL,
         theme.colors.dim_text,
     );
+
+    let footer = details_close_button(app, panel, ctx.text, &theme);
 
     // ── Podsumowanie: 2 kolumny × 3 wiersze ──
     let io = details
@@ -2557,138 +2777,158 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
             io,
         ),
     ];
-    let left_x = x;
-    let right_x = panel.center().x + 8.0;
-    let cell_w = (panel.width() / 2.0 - pad * 1.5).max(80.0);
-    let mut y = panel.y() + 74.0;
-    for (left_label, left_value, right_label, right_value) in cells {
-        let left_text = ellipsize(ctx, &left_value, cell_w, body, weight::MEDIUM);
-        let right_text = ellipsize(ctx, &right_value, cell_w, body, weight::MEDIUM);
-        ctx.label_left(
-            left_x,
-            y,
-            &left_label,
-            cap,
-            weight::NORMAL,
-            theme.colors.dim_text,
-        );
-        ctx.label_left(
-            left_x,
-            y + 15.0,
-            &left_text,
-            body,
-            weight::MEDIUM,
-            theme.colors.text,
-        );
-        ctx.label_left(
-            right_x,
-            y,
-            &right_label,
-            cap,
-            weight::NORMAL,
-            theme.colors.dim_text,
-        );
-        ctx.label_left(
-            right_x,
-            y + 15.0,
-            &right_text,
-            body,
-            weight::MEDIUM,
-            theme.colors.text,
-        );
-        y += 40.0;
+    let summary_top = panel.y() + 76.0;
+    let summary_h = 134.0_f64.min((footer.y() - 12.0 - summary_top).max(0.0));
+    let summary = Rect::from_xywh(x, summary_top, panel.width() - 2.0 * pad, summary_h);
+    if summary_h >= 60.0 {
+        paint_inner_surface(ctx, summary, theme.radius.medium);
+        let left_x = summary.x() + 14.0;
+        let right_x = summary.center().x + 8.0;
+        let cell_w = (summary.width() / 2.0 - 28.0).max(60.0);
+        let row_h = 38.0;
+        let mut y = summary.y() + (summary.height() - row_h * 3.0) / 2.0 + row_h / 2.0;
+        for (left_label, left_value, right_label, right_value) in cells {
+            let left_text = ellipsize(ctx, &left_value, cell_w, body, weight::MEDIUM);
+            let right_text = ellipsize(ctx, &right_value, cell_w, body, weight::MEDIUM);
+            ctx.label_left(
+                left_x,
+                y,
+                &left_label,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            ctx.label_left(
+                left_x,
+                y + 15.0,
+                &left_text,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            ctx.label_left(
+                right_x,
+                y,
+                &right_label,
+                cap,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            ctx.label_left(
+                right_x,
+                y + 15.0,
+                &right_text,
+                body,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+            y += row_h;
+        }
     }
 
     // ── Rozbicie na wątki ──
-    let table_top = y + 4.0;
-    ctx.scene.fill_rect(
-        Rect::from_xywh(x, table_top, panel.width() - 2.0 * pad, 1.0),
-        theme.colors.border,
-    );
-    let header_y = table_top + 16.0;
-    let cpu_x = panel.right() - pad;
-    let state_x = cpu_x - 70.0;
-    let nice_x = state_x - 62.0;
-    ctx.label_left(
+    let table_top = summary.bottom() + 12.0;
+    let table = Rect::from_xywh(
         x,
-        header_y,
-        &app.tr("Thread"),
-        cap,
-        weight::MEDIUM,
-        theme.colors.dim_text,
+        table_top,
+        panel.width() - 2.0 * pad,
+        ((footer.y() - 10.0) - table_top).max(0.0),
     );
-    ctx.label_right(
-        nice_x,
-        header_y,
-        &app.tr("Nice"),
-        cap,
-        weight::MEDIUM,
-        theme.colors.dim_text,
-    );
-    ctx.label_right(
-        state_x,
-        header_y,
-        &app.tr("State"),
-        cap,
-        weight::MEDIUM,
-        theme.colors.dim_text,
-    );
-    ctx.label_right(
-        cpu_x,
-        header_y,
-        &app.tr("CPU"),
-        cap,
-        weight::MEDIUM,
-        theme.colors.dim_text,
-    );
-
-    let footer = details_close_button(app, panel, ctx.text, &theme);
-    let first_row = header_y + 18.0;
-    let max_rows = (((footer.y() - 10.0 - first_row) / DETAILS_THREAD_H).floor() as usize).max(0);
-    let name_w = (nice_x - x - 16.0).max(60.0);
-    if details.threads.is_empty() {
+    let mut max_rows = 0usize;
+    let first_row = table.y() + 36.0;
+    if table.height() > 24.0 {
+        paint_inner_surface(ctx, table, theme.radius.medium);
+        let text_x = table.x() + 14.0;
+        let cpu_x = table.right() - 14.0;
+        let state_x = cpu_x - 70.0;
+        let nice_x = state_x - 62.0;
+        let header_y = table.y() + 18.0;
         ctx.label_left(
-            x,
-            first_row + 8.0,
-            &app.tr("No thread data"),
-            body,
-            weight::NORMAL,
+            text_x,
+            header_y,
+            &app.tr("Thread"),
+            cap,
+            weight::MEDIUM,
             theme.colors.dim_text,
         );
-    }
-    for (row, thread) in details.threads.iter().take(max_rows).enumerate() {
-        let row_y = first_row + row as f64 * DETAILS_THREAD_H + DETAILS_THREAD_H / 2.0;
-        let name = ellipsize(ctx, &thread.name, name_w, body, weight::NORMAL);
-        ctx.label_left(x, row_y, &name, body, weight::NORMAL, theme.colors.text);
         ctx.label_right(
             nice_x,
-            row_y,
-            &thread.nice.to_string(),
-            body,
-            weight::NORMAL,
+            header_y,
+            &app.tr("Nice"),
+            cap,
+            weight::MEDIUM,
             theme.colors.dim_text,
         );
         ctx.label_right(
             state_x,
-            row_y,
-            &thread.state.to_string(),
-            body,
-            weight::NORMAL,
+            header_y,
+            &app.tr("State"),
+            cap,
+            weight::MEDIUM,
             theme.colors.dim_text,
         );
-        let color = if thread.cpu_percent >= 50.0 {
-            theme.colors.warning
-        } else {
-            theme.colors.text
-        };
         ctx.label_right(
             cpu_x,
-            row_y,
-            &format!("{:.1}%", thread.cpu_percent),
-            body,
+            header_y,
+            &app.tr("CPU"),
+            cap,
             weight::MEDIUM,
-            color,
+            theme.colors.dim_text,
         );
+        max_rows =
+            (((table.bottom() - 8.0 - first_row) / DETAILS_THREAD_H).floor() as usize).max(0);
+        let name_w = (nice_x - text_x - 16.0).max(60.0);
+        if details.threads.is_empty() {
+            ctx.label_left(
+                text_x,
+                first_row + 8.0,
+                &app.tr("No thread data"),
+                body,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+        }
+        for (row, thread) in details.threads.iter().take(max_rows).enumerate() {
+            let row_y = first_row + row as f64 * DETAILS_THREAD_H + DETAILS_THREAD_H / 2.0;
+            let name = ellipsize(ctx, &thread.name, name_w, body, weight::NORMAL);
+            ctx.label_left(
+                text_x,
+                row_y,
+                &name,
+                body,
+                weight::NORMAL,
+                theme.colors.text,
+            );
+            ctx.label_right(
+                nice_x,
+                row_y,
+                &thread.nice.to_string(),
+                body,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            ctx.label_right(
+                state_x,
+                row_y,
+                &thread.state.to_string(),
+                body,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            let color = if thread.cpu_percent >= 50.0 {
+                theme.colors.warning
+            } else {
+                theme.colors.text
+            };
+            ctx.label_right(
+                cpu_x,
+                row_y,
+                &format!("{:.1}%", thread.cpu_percent),
+                body,
+                weight::MEDIUM,
+                color,
+            );
+        }
     }
     if details.threads.len() > max_rows && max_rows > 0 {
         let more = app.tr_args(
@@ -2706,22 +2946,9 @@ fn paint_details(app: &App, ctx: &mut PaintCtx, size: Size) {
     }
 
     // ── Zamknij ──
-    let hovered = app.pointer.is_some_and(|p| footer.contains(p));
-    let fill = if hovered {
-        theme.colors.accent.scale_alpha(0.85)
-    } else {
-        theme.colors.accent
-    };
-    ctx.scene
-        .fill_rounded_rect(footer, theme.radius.small, fill);
-    ctx.label_center(
-        footer.center().x,
-        footer.center().y,
-        &app.tr("Close dialog"),
-        body,
-        weight::MEDIUM,
-        theme.colors.accent_fg,
-    );
+    let mut close = Button::new(app.tr("Close dialog")).variant(ButtonVariant::Suggested);
+    close.set_hovered(is_hovered(app, footer));
+    close.paint(ctx, footer);
 }
 
 fn handle_details_events(

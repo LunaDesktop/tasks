@@ -1,7 +1,7 @@
 //! Headless-podglądy `luna-tasks` do dokumentacji (bez kompozytora).
 //!
 //! Uruchom: `cargo run --bin preview`
-//! → `docs/images/tasks-{list,search,confirm,menu,about}.png`.
+//! → `docs/images/tasks-{list,search,charts,menu,context,confirm,about,privacy,details}.png`.
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -15,7 +15,8 @@ use libluna_render::gpu::GpuRenderer;
 use libluna_render::{Renderer, Scene, SoftwareRenderer, TextEngine, TextLayout};
 use luna_tasks::app::{App, Confirm};
 use luna_tasks::prefs::Prefs;
-use luna_tasks::procs::{Process, Snapshot, SystemInfo};
+use luna_tasks::procs::{IoStats, Process, Snapshot, SystemInfo, ThreadInfo};
+use luna_tasks::security::{Activity, DecisionRow, Prompt, SecurityData, Status};
 use luna_tasks::ui;
 
 const SIZE: Size = Size {
@@ -69,6 +70,64 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut about = demo_app(&i18n);
     about.show_about();
     save(&mut about, &light, &text, "tasks-about.png")?;
+
+    let mut privacy = demo_app(&i18n);
+    privacy.security = SecurityData {
+        enabled: true,
+        activities: vec![Activity {
+            app: "firefox".into(),
+            name: "Firefox".into(),
+            caps: vec!["mic".into(), "network".into()],
+            pids: vec![4210],
+            remote: Some("1.1.1.1:443".into()),
+            status: Status::Ask,
+        }],
+        prompts: vec![Prompt {
+            id: "firefox:mic".into(),
+            app: "firefox".into(),
+            name: "Firefox".into(),
+            cap: "mic".into(),
+            remote: Some("meet.example.org".into()),
+        }],
+        decisions: vec![DecisionRow {
+            app: "steam".into(),
+            allow: false,
+            caps: vec!["camera".into()],
+        }],
+        log: vec!["1796 prompt app=firefox cap=mic".into()],
+    };
+    privacy.set_tab(luna_tasks::app::Tab::Privacy);
+    save(&mut privacy, &dark, &text, "tasks-privacy.png")?;
+
+    let mut details = demo_app(&i18n);
+    details.selected = Some(4210);
+    details.open_details(4210);
+    if let Some(state) = details.details.as_mut() {
+        state.threads_total = 48;
+        state.threads = [
+            (4210, "firefox", 'S', 0, 7.8),
+            (4211, "Gecko_IOThread", 'S', 0, 2.1),
+            (4212, "TimerThread", 'S', 0, 0.4),
+            (4213, "Socket Thread", 'S', 0, 0.9),
+            (4214, "Compositor", 'R', 0, 1.6),
+            (4215, "DOM Worker", 'S', 0, 0.2),
+        ]
+        .into_iter()
+        .map(|(tid, name, state, nice, cpu)| ThreadInfo {
+            tid,
+            name: name.to_owned(),
+            state,
+            cpu_jiffies: 0,
+            nice,
+            cpu_percent: cpu,
+        })
+        .collect();
+        state.io = Some(IoStats {
+            read_bytes: 18_432_000,
+            write_bytes: 4_915_200,
+        });
+    }
+    save(&mut details, &dark, &text, "tasks-details.png")?;
 
     Ok(())
 }

@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 use libluna_core::{Point, Rect, ThemeSettings};
 use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
-use libluna_widgets::{
-    AlertDialog, Menu, MenuEntry, ScrollArea, SearchEntry, Toast, WindowControl,
-};
+use libluna_widgets::{Menu, MenuEntry, ScrollArea, SearchEntry, Toast, WindowControl};
 
 use crate::prefs::Prefs;
 use crate::procs::{self, Process, Snapshot};
@@ -363,7 +361,7 @@ pub struct App {
     pub scroll: ScrollArea,
     pub menu: Option<MenuState>,
     pub context: Option<ContextState>,
-    pub about: Option<AlertDialog>,
+    pub about: bool,
     pub confirm: Option<Confirm>,
     /// Otwarte okno szczegółów procesu (PPM → „Szczegóły procesu”).
     pub details: Option<Details>,
@@ -438,7 +436,7 @@ impl App {
             scroll: ScrollArea::new(),
             menu: None,
             context: None,
-            about: None,
+            about: false,
             confirm: None,
             details: None,
             toast: Toast::default(),
@@ -1155,17 +1153,7 @@ impl App {
     pub fn show_about(&mut self) {
         self.menu = None;
         self.context = None;
-        let body = format!(
-            "Luna Tasks {}\n{}\n\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
-            env!("CARGO_PKG_VERSION"),
-            self.tr("Process and system monitor for the Luna desktop."),
-            self.tr("Everything is read locally from /proc. No network access and no data leaves this computer."),
-        );
-        self.about = Some(
-            AlertDialog::new(self.tr("About Task Manager"), body)
-                .width(520.0)
-                .button(self.tr("Done")),
-        );
+        self.about = true;
     }
 }
 
