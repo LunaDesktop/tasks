@@ -3,19 +3,19 @@
 Process manager and system monitor for the Luna environment, on libLuna. It reads only
 `/proc` and `/etc/passwd` — no GTK, no network and no history storage.
 
-![Process list](../../docs/images/tasks-list.png)
+![Process list](docs/images/tasks-list.png)
 
-![CPU, memory and process charts](../../docs/images/tasks-charts.png)
+![CPU, memory and process charts](docs/images/tasks-charts.png)
 
-![Search](../../docs/images/tasks-search.png)
+![Search](docs/images/tasks-search.png)
 
-![Application menu](../../docs/images/tasks-menu.png)
+![Application menu](docs/images/tasks-menu.png)
 
-![Context menu](../../docs/images/tasks-context.png)
+![Context menu](docs/images/tasks-context.png)
 
-![Termination confirmation](../../docs/images/tasks-confirm.png)
+![Termination confirmation](docs/images/tasks-confirm.png)
 
-![About task manager](../../docs/images/tasks-about.png)
+![About task manager](docs/images/tasks-about.png)
 
 ## Features
 
@@ -84,4 +84,4 @@ charts=off    # on | off
 
 The file contains only view settings — no process names or commands.
 
-Details and privacy: [`docs/tasks.md`](../../docs/tasks.md).
+Details and privacy: [`docs/tasks.md`](https://github.com/LunaDesktop/monorepo/blob/main/docs/tasks.md).
