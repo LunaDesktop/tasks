@@ -2,14 +2,15 @@
 
 use libluna_core::style::weight;
 use libluna_core::{
-    ButtonState, Color, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
-    WindowEvent,
+    ButtonState, Color, Event, IconTheme, Insets, KeyEvent, Point, PointerButton, Rect, Size,
+    Theme, WindowEvent,
 };
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    centered_modal, edge_scrollbar_viewport, paint_close_button, paint_icon, paint_inner_surface,
-    paint_modal_card, scrollbar_hover_at, Button, ButtonVariant, ControlsSide, HeaderBar, IconName,
-    IconTile, MenuButton, PaintCtx, ScrollDrag, SectionHeading, Switch, TitleAlign, WindowControl,
+    centered_modal, edge_scrollbar_viewport, paint_close_button, paint_icon_themed,
+    paint_inner_surface, paint_modal_card, scrollbar_hover_at, Button, ButtonVariant, ControlsSide,
+    HeaderBar, IconName, IconTile, MenuButton, PaintCtx, ScrollDrag, SectionHeading, Switch,
+    TitleAlign, WindowControl,
 };
 
 use crate::app::{Action, App, ChartHistory, Confirm, ContextState, MenuState, SortKey, Tab};
@@ -332,11 +333,12 @@ fn paint_search_button(app: &App, ctx: &mut PaintCtx, rect: Rect) {
         };
         ctx.scene.fill_rounded_rect(rect, theme.radius.small, bg);
     }
-    paint_icon(
+    paint_icon_themed(
         ctx,
         IconName::Search,
         rect.deflate(Insets::splat(7.0)),
         theme.colors.text,
+        IconTheme::Monochrome,
     );
 }
 
@@ -2211,16 +2213,21 @@ pub fn handle_events(
             Event::PointerButton(button) if button.state == ButtonState::Released => {
                 app.search.cancel_drag();
             }
-            Event::Scroll(scroll) => {
-                if !scroll_vp.contains(scroll.position) {
-                    continue;
-                }
+            Event::Scroll(_) | Event::ScrollStop { .. } => {
                 if privacy {
-                    app.security_scroll
-                        .on_scroll(scroll.notches_y() * 80.0, scroll_vp);
+                    app.security_scroll.handle_scroll_smooth(
+                        event,
+                        scroll_vp,
+                        80.0,
+                        theme.reduce_motion,
+                    );
                 } else {
-                    app.scroll
-                        .on_scroll(scroll.notches_y() * ROW_HEIGHT * 3.0, scroll_vp);
+                    app.scroll.handle_scroll_smooth(
+                        event,
+                        scroll_vp,
+                        ROW_HEIGHT * 3.0,
+                        theme.reduce_motion,
+                    );
                 }
             }
             Event::Key(key) if key.state == ButtonState::Pressed => handle_key(app, key),

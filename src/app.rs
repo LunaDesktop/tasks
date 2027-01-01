@@ -1278,6 +1278,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let theme = frame.settings().resolve_themed(frame.system_dark());
         crate::ui::handle_events(&mut app, frame.events, frame.size, &theme, frame.text);
         let update = app.update(frame.delta_time());
+        let dt = frame.delta_time();
+        let scroll_anim = app.scroll.tick(dt) | app.security_scroll.tick(dt);
 
         let title = app.window_title();
         if title != last_title {
@@ -1312,7 +1314,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             frame.begin_move();
         }
 
-        if update.animating {
+        if update.animating || scroll_anim {
             frame.request_frame();
         } else if let Some(delay) = update.delay {
             frame.request_frame_after(delay);
